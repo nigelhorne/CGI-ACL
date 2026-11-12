@@ -1,5 +1,9 @@
 Revision history for CGI-ACL
 
+0.11
+	[ Enhancements ]
+	- Change from Test::Object to Test::Mockingbird
+
 0.10	Wed Aug  5 10:12:35 AM EDT 2026
 	[ Enhancements ]
 	- Add deny_all_countries() convenience method: sugar for deny_country('*'),

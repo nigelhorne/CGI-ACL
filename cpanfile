@@ -22,7 +22,6 @@ on 'test' => sub {
 	requires 'Test::DescribeMe';
 	requires 'Test::Distribution';
 	requires 'Test::Memory::Cycle';
-	requires 'Test::MockObject';
 	requires 'Test::Mockingbird', '0.12';
 	requires 'Test::Most';
 	requires 'Test::Needs';

@@ -1319,6 +1319,10 @@ sub _verified_rdns :Protected {
 	if($^O ne 'MSWin32') {
 		# Non-Windows: guard against indefinitely-blocking DNS calls
 		local $SIG{ALRM} = sub { die "DNS timeout: $ip" };
+		# The timeout die is internal control flow, caught by the eval below.
+		# Hide it from any caller-installed __DIE__ hook (CGI::Carp,
+		# Carp::Always, ...) which would otherwise log it as an error.
+		local $SIG{__DIE__} = 'DEFAULT';
 		my $old_alarm = alarm($DNS_TIMEOUT) // 0;
 		eval {
 			# Step 1: reverse lookup (IP -> hostname)

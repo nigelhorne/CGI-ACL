@@ -3,6 +3,11 @@ Revision history for CGI-ACL
 0.11
 	[ Enhancements ]
 	- Change from Test::Object to Test::Mockingbird
+	[ Bug fixes ]
+	- Localise $SIG{__DIE__} to 'DEFAULT' around the DNS lookup in
+	  _verified_rdns(); the internal "DNS timeout" die (caught by the eval)
+	  was being logged as an error by caller-installed __DIE__ hooks such as
+	  CGI::Carp, Carp::Always and Log::WarnDie
 
 0.10	Wed Aug  5 10:12:35 AM EDT 2026
 	[ Enhancements ]

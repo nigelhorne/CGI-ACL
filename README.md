@@ -231,6 +231,9 @@ file.  Accepting `_cloud_cache` entries from outside the process would
 allow an attacker with environment-variable access to pre-seed the DNS
 result cache and bypass `deny_cloud()` for specific IP addresses.
 
+`dns_timeout` is the number of whole seconds that the cloud check waits for
+the DNS before treating the client as a non-cloud host.  The default is 2.
+
 Constructor arguments may also be supplied via environment variables of the
 form `CGI__ACL__<field>` or via a config file; see [Object::Configure](https://metacpan.org/pod/Object%3A%3AConfigure)
 for details.
@@ -535,8 +538,9 @@ no reverse DNS record, or whose forward confirmation fails, is treated as
 a non-cloud host and allowed through the cloud check (though it may still
 be denied by other rules).
 
-DNS lookups are performed synchronously.  On non-Windows platforms a
-`$DNS_TIMEOUT`-second alarm is used to prevent indefinite blocking.
+DNS lookups are performed synchronously, using [Net::DNS](https://metacpan.org/pod/Net%3A%3ADNS).  They give up
+after `dns_timeout` seconds (default 2), and the client is then treated as a
+non-cloud host.
 
 ### API SPECIFICATION
 
@@ -791,9 +795,10 @@ satellite and mobile networks in particular can be misattributed.
 host whose PTR record does not follow its provider's naming convention will
 not be detected.  Conversely, a legitimate host whose PTR record accidentally
 matches a cloud pattern could be falsely denied.
-- DNS lookups are synchronous.  On non-Windows platforms a `$DNS_TIMEOUT`-second
-alarm prevents indefinite blocking, but under high resolver load that latency
-can still affect every request for an uncached IP.  For persistent processes
+- DNS lookups are synchronous.  Each uncached IP can be delayed by up to
+`dns_timeout` seconds (on Windows, by up to that for each of the two lookups).
+A cloud host whose name server is slower than that is not detected.
+Lookups of public addresses do not read the `hosts` file.  For persistent processes
 (FastCGI, mod\_perl) the built-in per-object cache (`$CLOUD_CACHE_TTL` seconds)
 mitigates this significantly.
 - The per-object DNS result cache is neither shared between processes nor
@@ -806,8 +811,6 @@ maintains an independent cache.
 exercise specific code paths.  The `namespace::clean` pragma removes them
 from the object's method dispatch table, and the `_` naming convention
 signals their internal nature.
-- Windows platforms do not support `alarm()`-based timeouts.  DNS lookups on
-Windows block synchronously for as long as the OS resolver takes.
 - An optional rate-limiting feature (to block brute-force attacks) has not yet
 been implemented.  It would require persistent shared state (e.g. Redis or an
 in-memory cache) beyond this module's current dependency set.

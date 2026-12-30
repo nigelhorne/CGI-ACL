@@ -19,6 +19,7 @@ t/coverage.t
 t/critic.t
 t/cv.t
 t/deny_cloud.t
+t/dns_timeout.t
 t/dist.t
 t/edge_cases.t
 t/eof.t

@@ -26,6 +26,7 @@ WriteMakefile(
 		'Carp' => 0,
 		'namespace::clean' => 0,
 		'Net::CIDR' => 0,
+		'Net::DNS' => 0,
 		'Object::Configure' => 0,
 		'Params::Get' => 0,
 		'Readonly' => 0,

@@ -15,6 +15,7 @@ use namespace::clean;
 
 use Carp;
 use Net::CIDR;
+use Net::DNS;
 use Object::Configure;
 use Params::Get;
 use Readonly;
@@ -25,8 +26,10 @@ use Sub::Protected;
 
 # ── Compile-time constants ─────────────────────────────────────────────────────
 
-# Maximum seconds to wait for a DNS reverse lookup on non-Windows platforms.
-Readonly my $DNS_TIMEOUT  => 10;
+# Default for the dns_timeout argument: the most seconds a client is kept
+# waiting for the cloud check.  Cloud providers' name servers answer quickly, so
+# an address which takes longer than this is very unlikely to be one of theirs.
+Readonly my $DNS_TIMEOUT  => 2;
 
 # Seconds to cache a cloud-lookup result per IP in the per-object cache.
 # Matches a typical short DNS TTL; balances freshness against resolver load.
@@ -307,6 +310,9 @@ arguments, including those supplied via environment variables or a config
 file.  Accepting C<_cloud_cache> entries from outside the process would
 allow an attacker with environment-variable access to pre-seed the DNS
 result cache and bypass C<deny_cloud()> for specific IP addresses.
+
+C<dns_timeout> is the number of whole seconds that the cloud check waits for
+the DNS before treating the client as a non-cloud host.  The default is 2.
 
 Constructor arguments may also be supplied via environment variables of the
 form C<CGI__ACL__E<lt>fieldE<gt>> or via a config file; see L<Object::Configure>
@@ -795,8 +801,9 @@ no reverse DNS record, or whose forward confirmation fails, is treated as
 a non-cloud host and allowed through the cloud check (though it may still
 be denied by other rules).
 
-DNS lookups are performed synchronously.  On non-Windows platforms a
-C<$DNS_TIMEOUT>-second alarm is used to prevent indefinite blocking.
+DNS lookups are performed synchronously, using L<Net::DNS>.  They give up
+after C<dns_timeout> seconds (default 2), and the client is then treated as a
+non-cloud host.
 
 =head3 API SPECIFICATION
 
@@ -1108,7 +1115,7 @@ sub all_denied {
 		} else {
 			# Cache miss: perform the verified reverse-DNS lookup.
 			# Wrap in eval: DNS failures must not kill the CGI process; fail safe.
-			$is_cloud = eval { _is_cloud_host($addr) };
+			$is_cloud = eval { _is_cloud_host($addr, $self->{dns_timeout}) };
 			$dns_error = $@;
 			undef $@;   # we have captured the error; clear $@ so callers are not confused
 
@@ -1249,7 +1256,7 @@ sub _set_countries :Protected {
 #             returns 0 (not cloud).  This is the safe default because
 #             legitimate cloud providers consistently set rDNS records.
 sub _is_cloud_host :Protected {
-	my ($ip) = @_;
+	my ($ip, $timeout) = @_;
 
 	# Private, loopback, and link-local addresses are never cloud provider IPs.
 	# Skipping DNS for these eliminates the most common source of timeouts in
@@ -1257,7 +1264,7 @@ sub _is_cloud_host :Protected {
 	return 0 if $ip =~ $PRIVATE_IP_RE;
 
 	# Attempt a verified reverse DNS lookup; returns undef on failure
-	my $hostname = _verified_rdns($ip) or return 0;
+	my $hostname = _verified_rdns($ip, $timeout) or return 0;
 
 	# RFC 1035 §3.1: FQDNs are at most 253 characters.  Reject longer strings
 	# before running all cloud patterns; protocol-invalid hostnames are never
@@ -1294,7 +1301,10 @@ sub _is_cloud_host :Protected {
 #             alarm(0) is called inside the eval to close the race window
 #             between eval exit and the outer alarm(0) call.
 sub _verified_rdns :Protected {
-	my ($ip) = @_;
+	my ($ip, $timeout) = @_;
+
+	# alarm() takes whole seconds, and 0 would switch it off
+	$timeout = $DNS_TIMEOUT unless(defined($timeout) && ($timeout =~ /\A[1-9][0-9]*\z/));
 
 	# Determine address family and produce the packed binary address
 	my ($family, $packed);
@@ -1323,13 +1333,15 @@ sub _verified_rdns :Protected {
 		# Hide it from any caller-installed __DIE__ hook (CGI::Carp,
 		# Carp::Always, ...) which would otherwise log it as an error.
 		local $SIG{__DIE__} = 'DEFAULT';
-		my $old_alarm = alarm($DNS_TIMEOUT) // 0;
+		# This bounds the two lookups together.  It cannot interrupt the
+		# system resolver, which is why they are made with Net::DNS
+		my $old_alarm = alarm($timeout) // 0;
 		eval {
 			# Step 1: reverse lookup (IP -> hostname)
-			$hostname = gethostbyaddr($packed, $family);
+			$hostname = _reverse_lookup($canonical, $packed, $family, $timeout);
 			if($hostname) {
 				# Step 2: forward lookup (hostname -> IP list)
-				@forward_ips = _rdns_forward($hostname, $family);
+				@forward_ips = _rdns_forward($hostname, $family, $timeout);
 			}
 			# Restore the previous alarm inside the eval to close the
 			# race window between eval exit and the outer alarm() call.
@@ -1340,14 +1352,71 @@ sub _verified_rdns :Protected {
 		return if $@ || !$hostname;
 	} else {
 		# Windows: no alarm support; perform lookups synchronously
-		$hostname = gethostbyaddr($packed, $family) or return;
+		$hostname = _reverse_lookup($canonical, $packed, $family, $timeout) or return;
 
 		# Forward lookup to confirm the hostname maps back to the original IP
-		@forward_ips = _rdns_forward($hostname, $family);
+		@forward_ips = _rdns_forward($hostname, $family, $timeout);
 	}
 
 	# Step 3: the hostname is only trusted if a forward record confirms the IP
 	return (grep { $_ eq $canonical } @forward_ips) ? $hostname : undef;
+}
+
+# _query
+#
+# Purpose:    Asks the DNS a question, giving up after a set time.
+#
+# Entry:      $name    - the name, or address, to ask about.
+#             $type    - the record type, e.g. 'PTR'.
+#             $timeout - the number of seconds to wait for an answer.
+#
+# Exit:       Returns the matching records, or an empty list if there is no
+#             answer, including when Net::DNS itself fails.
+#
+# Side effects: Reads the system's resolver configuration and performs a DNS
+#               lookup.
+sub _query {
+	my ($name, $type, $timeout) = @_;
+
+	my $reply = eval {
+		Net::DNS::Resolver->new(
+			retry => 1,
+			retrans => $timeout,
+			udp_timeout => $timeout,
+			tcp_timeout => $timeout,
+		)->send($name, $type);
+	};
+	# The alarm which bounds the caller must not be swallowed here
+	die $@ if($@ =~ /\ADNS timeout:/);
+	undef $@;
+
+	return $reply ? (grep { $_->type() eq $type } $reply->answer()) : ();
+}
+
+# _reverse_lookup
+#
+# Purpose:    Finds the host name of an address, without waiting longer than
+#             the timeout.  gethostbyaddr() is not used for public addresses
+#             because nothing can stop it once it has started.
+#
+# Entry:      $ip      - the address in its canonical form.
+#             $packed  - the same address in binary form.
+#             $family  - address family: AF_INET or Socket::AF_INET6.
+#             $timeout - the number of seconds to wait for an answer.
+#
+# Exit:       Returns the host name, or undef.
+#
+# Side effects: Performs a DNS PTR lookup.
+#
+# Notes:      Local addresses are left to the system, which knows them from
+#             /etc/hosts.
+sub _reverse_lookup {
+	my ($ip, $packed, $family, $timeout) = @_;
+
+	return scalar(gethostbyaddr($packed, $family)) if($ip =~ $PRIVATE_IP_RE);
+
+	my ($ptr) = _query($ip, 'PTR', $timeout);
+	return $ptr ? $ptr->ptrdname() : undef;
 }
 
 # _rdns_forward
@@ -1366,7 +1435,16 @@ sub _verified_rdns :Protected {
 #             For IPv6 uses Socket::getaddrinfo and Socket::getnameinfo
 #             (available since Perl 5.14 / Socket 1.99).
 sub _rdns_forward {
-	my ($hostname, $family) = @_;
+	my ($hostname, $family, $timeout) = @_;
+
+	# A name with a dot in it is looked up in the DNS, where the wait can be
+	# limited.  Other names, and addresses, are left to the system
+	if(($hostname =~ /\./) && ($hostname !~ /\A(?:$RE{net}{IPv4})\z/)) {
+		my $type = ($family == AF_INET) ? 'A' : 'AAAA';
+		# Spelt the same way as the address they are compared with
+		return map { Socket::inet_ntop($family, Socket::inet_pton($family, $_->address())) }
+			_query($hostname, $type, $timeout || $DNS_TIMEOUT);
+	}
 
 	# IPv4 path: resolve ALL A records and convert each packed address to a string.
 	# gethostbyname() returns the full address list; inet_aton() silently discards
@@ -1467,9 +1545,10 @@ matches a cloud pattern could be falsely denied.
 
 =item *
 
-DNS lookups are synchronous.  On non-Windows platforms a C<$DNS_TIMEOUT>-second
-alarm prevents indefinite blocking, but under high resolver load that latency
-can still affect every request for an uncached IP.  For persistent processes
+DNS lookups are synchronous.  Each uncached IP can be delayed by up to
+C<dns_timeout> seconds (on Windows, by up to that for each of the two lookups).
+A cloud host whose name server is slower than that is not detected.
+Lookups of public addresses do not read the F<hosts> file.  For persistent processes
 (FastCGI, mod_perl) the built-in per-object cache (C<$CLOUD_CACHE_TTL> seconds)
 mitigates this significantly.
 
@@ -1488,11 +1567,6 @@ C<t/extended_tests.t>, etc.) calls them directly by fully-qualified name to
 exercise specific code paths.  The C<namespace::clean> pragma removes them
 from the object's method dispatch table, and the C<_> naming convention
 signals their internal nature.
-
-=item *
-
-Windows platforms do not support C<alarm()>-based timeouts.  DNS lookups on
-Windows block synchronously for as long as the OS resolver takes.
 
 =item *
 

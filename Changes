@@ -2,8 +2,14 @@ Revision history for CGI-ACL
 
 0.11
 	[ Enhancements ]
+	- Add the dns_timeout argument to new(), default 2 seconds
+	- The cloud check now looks up public addresses with Net::DNS, which is a
+	  new prerequisite; the hosts file is no longer read for them
 	- Change from Test::Object to Test::Mockingbird
 	[ Bug fixes ]
+	- The DNS timeout did not work: alarm() cannot interrupt gethostbyaddr(),
+	  so a name server which never answered held each request for as long as
+	  the system resolver waited, typically 10 seconds or more
 	- Localise $SIG{__DIE__} to 'DEFAULT' around the DNS lookup in
 	  _verified_rdns(); the internal "DNS timeout" die (caught by the eval)
 	  was being logged as an error by caller-installed __DIE__ hooks such as

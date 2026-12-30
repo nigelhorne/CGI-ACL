@@ -4,12 +4,14 @@ requires 'perl', '5.014';
 
 requires 'Carp';
 requires 'Net::CIDR';
+requires 'Net::DNS';
 requires 'Object::Configure';
 requires 'Params::Get';
 requires 'Readonly';
 requires 'Regexp::Common';
 requires 'Scalar::Util';
 requires 'Socket', '2.000';
+requires 'Sub::Protected';
 requires 'namespace::clean';
 
 on 'test' => sub {
@@ -29,6 +31,7 @@ on 'test' => sub {
 	requires 'Test::Returns', '0.03';
 	requires 'Test::Warn';
 	requires 'Test::Without::Module';
+	requires 'WWW::RT::CPAN';
 };
 
 on 'develop' => sub {

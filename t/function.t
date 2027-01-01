@@ -821,11 +821,10 @@ subtest '_verified_rdns() - invalid IPv6 string returns undef' => sub {
 	is($result, undef, 'invalid IPv6 string returns undef');
 };
 
-# Purpose: a documentation-range IPv6 address (RFC 3849) has no PTR in any
-# real DNS and should return undef via gethostbyaddr returning undef
+# Purpose: an address with no PTR record returns undef
 subtest '_verified_rdns() - documentation IPv6 address returns undef (no PTR)' => sub {
-	# 2001:db8::/32 is reserved and will never have a real PTR record;
-	# gethostbyaddr on a packed IPv6 for this range should return undef
+	# Some resolvers answer for any address, so don't ask a real one
+	my $guard = mock_scoped 'CGI::ACL::_query' => sub { return };
 	my $result = CGI::ACL::_verified_rdns($config{IPv6_ADDR});
 	diag "_verified_rdns(IPv6=$config{IPv6_ADDR}) = " . (defined $result ? $result : 'undef') if $ENV{TEST_VERBOSE};
 	is($result, undef, 'documentation IPv6 with no PTR returns undef');
@@ -870,6 +869,8 @@ subtest '_rdns_forward() - IPv4: resolves dotted quad back to itself' => sub {
 
 # Purpose: IPv4 with an unresolvable name returns an empty list
 subtest '_rdns_forward() - IPv4: unresolvable hostname returns empty list' => sub {
+	# Some resolvers give every name an address, so don't ask a real one
+	my $guard = mock_scoped 'CGI::ACL::_query' => sub { return };
 	my @ips = CGI::ACL::_rdns_forward('this.hostname.does.not.exist.invalid', AF_INET);
 	is(scalar @ips, 0, 'unresolvable hostname returns empty list');
 };

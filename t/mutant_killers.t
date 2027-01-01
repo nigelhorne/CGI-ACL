@@ -333,7 +333,6 @@ subtest 'NUM_BOUNDARY_882_27_!=: deny_cloud blocks cloud IPv4 IPs' => sub {
 };
 
 subtest 'NUM_BOUNDARY_882_27_!=: _rdns_forward(IPv4) uses inet_aton/inet_ntoa path' => sub {
-	plan tests => 3;
 
 	# localhost is in /etc/hosts everywhere; gethostbyaddr works reliably.
 	# If $family == AF_INET is flipped to !=, _rdns_forward would use the
@@ -354,6 +353,9 @@ subtest 'NUM_BOUNDARY_882_27_!=: _rdns_forward(IPv4) uses inet_aton/inet_ntoa pa
 	# Must include the loopback address
 	ok(grep({ $_ eq $config{LOCAL_IP} } @ips),
 		"_rdns_forward includes '$config{LOCAL_IP}' for 'localhost'");
+
+	# One test for each address, however many the system gives
+	done_testing();
 };
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -493,20 +495,11 @@ subtest 'COND_INV_895_4: valid IPv4 does not trigger early return from inet_aton
 subtest 'NUM_BOUNDARY_938_13_!=: localhost PTR is forward-confirmed' => sub {
 	plan skip_all => 'SIGALRM not available on Windows' if $^O eq 'MSWin32';
 
-	# localhost has a reliable PTR -> forward chain: 127.0.0.1 -> 'localhost'
-	# -> _rdns_forward('localhost', AF_INET) returns ['127.0.0.1'].
-	# canonical = '127.0.0.1'; grep { $_ eq '127.0.0.1' } ('127.0.0.1') -> truthy.
+	# How 127.0.0.1 resolves differs between systems, so mock both lookups.
 	# With mutant (ne): grep { $_ ne '127.0.0.1' } ('127.0.0.1') -> empty -> undef.
-
-	# gethostbyaddr on 127.0.0.1 must return something for this test to be meaningful
-	my $ptr = gethostbyaddr(inet_aton($config{LOCAL_IP}), AF_INET);
-	if(!$ptr) {
-		plan skip_all => 'no PTR record for 127.0.0.1 on this system';
-		return;
-	}
+	my $reverse = mock_scoped 'CGI::ACL::_reverse_lookup' => sub { 'localhost' };
+	my $forward = mock_scoped 'CGI::ACL::_rdns_forward' => sub { $config{LOCAL_IP} };
 	plan tests => 2;
-
-	diag("PTR for $config{LOCAL_IP} is '$ptr'") if $ENV{TEST_VERBOSE};
 
 	# Call _verified_rdns directly with the loopback address.
 	# With correct code (eq): forward-confirms 127.0.0.1 -> returns hostname.
@@ -568,7 +561,6 @@ subtest 'NUM_BOUNDARY_938_13_!=: spoofed PTR (no forward match) returns undef' =
 # ─────────────────────────────────────────────────────────────────────────────
 
 subtest 'BOOL_NEGATE_960_2 + RETURN_UNDEF_960_2: _rdns_forward returns list of IPs' => sub {
-	plan tests => 5;
 
 	# localhost resolves reliably to 127.0.0.1 via the IPv4 path
 	my @ips = CGI::ACL::_rdns_forward('localhost', AF_INET);
@@ -594,15 +586,22 @@ subtest 'BOOL_NEGATE_960_2 + RETURN_UNDEF_960_2: _rdns_forward returns list of I
 	returns_ok(\@ips, { type => 'array' },
 		'_rdns_forward returns an array reference-compatible value');
 
+	# Some resolvers give every name an address, so don't ask a real one
+	my $guard = mock_scoped 'CGI::ACL::_query' => sub { return };
 	# An unresolvable hostname returns empty list (not undef or boolean)
 	my @empty = CGI::ACL::_rdns_forward('totally.invalid.xyzzy.example', AF_INET);
 	is(scalar @empty, 0,
 		'_rdns_forward returns empty list for an unresolvable hostname');
+
+	# One test for each address, however many the system gives
+	done_testing();
 };
 
 subtest 'BOOL_NEGATE_960_2: _rdns_forward empty-list return is genuinely empty' => sub {
 	plan tests => 2;
 
+	# Some resolvers give every name an address, so don't ask a real one
+	my $guard = mock_scoped 'CGI::ACL::_query' => sub { return };
 	# Confirm the empty-on-failure case: must be () not (1) or (undef)
 	my @bad = CGI::ACL::_rdns_forward('no-such-host.invalid', AF_INET);
 

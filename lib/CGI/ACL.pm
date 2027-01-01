@@ -1319,9 +1319,9 @@ sub _verified_rdns :Protected {
 		$family = Socket::AF_INET6;
 		$packed = Socket::inet_pton(Socket::AF_INET6, $ip) or return;
 	} else {
-		# IPv4: inet_aton handles dotted-quad addresses
+		# IPv4: not inet_aton(), which looks up anything else as a host name
 		$family = AF_INET;
-		$packed = inet_aton($ip) or return;
+		$packed = Socket::inet_pton(AF_INET, $ip) or return;
 	}
 
 	# Normalise the IP to canonical form for reliable string comparison.
@@ -1468,7 +1468,8 @@ sub _rdns_forward {
 	# when gethostbyname() is called with a dotted-quad string; fall back to
 	# inet_aton() in that case, which always handles dotted-quads directly.
 	if($family == AF_INET) {
-		my @addrs = map { inet_ntoa($_) } (gethostbyname($hostname))[4 .. -1];
+		my (undef, undef, undef, undef, @packed) = gethostbyname($hostname);
+		my @addrs = map { inet_ntoa($_) } @packed;
 		return @addrs if @addrs;
 		my $packed = inet_aton($hostname);
 		return $packed ? (inet_ntoa($packed)) : ();

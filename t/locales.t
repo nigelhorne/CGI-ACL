@@ -389,8 +389,10 @@ my @system_locales = do {
 	my @all = map { chomp; $_ } qx(locale -a 2>/dev/null);
 	my %have = map { $_ => 1 } @all;
 	# Test English, French, German and Mandarin if available; C is always present
-	grep { $have{$_} }
+	my @found = grep { $have{$_} }
 		qw(C en_US.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 zh_CN.UTF-8);
+	# Windows, among others, has no locale(1)
+	@found ? @found : ('C');
 };
 
 # A path that is guaranteed not to exist during the test run

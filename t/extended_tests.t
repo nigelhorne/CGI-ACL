@@ -270,10 +270,11 @@ subtest '_verified_rdns(): SIGALRM path: alarm is cancelled after eval (no leak)
 subtest '_verified_rdns(): IP with no PTR record returns undef (!$hostname path)' => sub {
 	plan skip_all => 'SIGALRM not available on Windows' if $^O eq 'MSWin32';
 
-	# RFC 5737 TEST-NET addresses normally have no PTR record.
-	# gethostbyaddr should return undef, exercising the !$hostname branch.
+	# An empty answer to the PTR query exercises the !$hostname branch
 	diag "calling _verified_rdns on no-PTR IP $config{RFC5737_IP}" if $ENV{TEST_VERBOSE};
 
+	# Some resolvers answer for any address, so don't ask a real one
+	my $guard = mock_scoped 'CGI::ACL::_query' => sub { return };
 	my $result = CGI::ACL::_verified_rdns($config{RFC5737_IP});
 
 	is($result, undef, 'no-PTR address returns undef via !$hostname branch');
@@ -655,6 +656,8 @@ subtest '_rdns_forward(): IPv4 resolves to itself for loopback' => sub {
 };
 
 subtest '_rdns_forward(): IPv4 non-existent hostname returns empty list' => sub {
+	# Some resolvers give every name an address, so don't ask a real one
+	my $guard = mock_scoped 'CGI::ACL::_query' => sub { return };
 	my @ips = CGI::ACL::_rdns_forward('nonexistent.invalid.domain', AF_INET);
 
 	is(scalar(@ips), 0, 'non-existent hostname yields empty list');

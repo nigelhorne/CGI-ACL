@@ -10,6 +10,11 @@ Revision history for CGI-ACL
 	- The DNS timeout did not work: alarm() cannot interrupt gethostbyaddr(),
 	  so a name server which never answered held each request for as long as
 	  the system resolver waited, typically 10 seconds or more
+	- Forward confirmation of a name looked up by the system only checked
+	  its first address
+	- Fix tests which failed where the resolver answers for any name, or
+	  where there are no locales
+	- The cloud check no longer looks up an invalid IPv4 address as a host name
 	- A DNS timeout is no longer cached as "not a cloud host", which let a
 	  client past deny_cloud() for the next five minutes
 	- Localise $SIG{__DIE__} to 'DEFAULT' around the DNS lookup in

@@ -10,6 +10,8 @@ Revision history for CGI-ACL
 	- The DNS timeout did not work: alarm() cannot interrupt gethostbyaddr(),
 	  so a name server which never answered held each request for as long as
 	  the system resolver waited, typically 10 seconds or more
+	- A DNS timeout is no longer cached as "not a cloud host", which let a
+	  client past deny_cloud() for the next five minutes
 	- Localise $SIG{__DIE__} to 'DEFAULT' around the DNS lookup in
 	  _verified_rdns(); the internal "DNS timeout" die (caught by the eval)
 	  was being logged as an error by caller-installed __DIE__ hooks such as

@@ -218,13 +218,13 @@ subtest 'deny_cloud: allow_country alone alongside deny_cloud (no deny wildcard)
 # inside the mocked _rdns_forward while the alarm is still active.
 # ─────────────────────────────────────────────────────────────────────────────
 
-subtest '_verified_rdns(): SIGALRM fired inside eval sets $@ and returns undef' => sub {
+subtest '_verified_rdns(): SIGALRM fired inside eval sets $@ and is passed on' => sub {
 	plan skip_all => 'SIGALRM not available on Windows' if $^O eq 'MSWin32';
 
 	# Mock _rdns_forward to send SIGALRM to our own process.
 	# _verified_rdns has installed "local $SIG{ALRM} = sub { die 'DNS timeout' }"
 	# so the signal triggers that handler, which die()s inside the eval,
-	# setting $@.  The code then executes "return if $@ || !$hostname".
+	# setting $@.  A timeout is passed on so that it is not cached.
 	my $guard = mock_scoped 'CGI::ACL::_rdns_forward' => sub {
 		kill 'ALRM', $$;    # fire the alarm now — handler will die
 		return ();           # never reached
@@ -234,9 +234,8 @@ subtest '_verified_rdns(): SIGALRM fired inside eval sets $@ and returns undef' 
 
 	# 127.0.0.1 normally has a PTR record; gethostbyaddr should succeed,
 	# so the code enters _rdns_forward before timing out.
-	my $result = CGI::ACL::_verified_rdns($config{LOCAL_IP});
-
-	is($result, undef, 'SIGALRM timeout causes _verified_rdns to return undef');
+	throws_ok { CGI::ACL::_verified_rdns($config{LOCAL_IP}) }
+		qr/\ADNS timeout:/, 'SIGALRM timeout is passed on to the caller';
 };
 
 subtest '_verified_rdns(): SIGALRM path: alarm is cancelled after eval (no leak)' => sub {
@@ -254,7 +253,7 @@ subtest '_verified_rdns(): SIGALRM path: alarm is cancelled after eval (no leak)
 	my $leaked = 0;
 	local $SIG{ALRM} = sub { $leaked = 1 };
 
-	CGI::ACL::_verified_rdns($config{LOCAL_IP});
+	eval { CGI::ACL::_verified_rdns($config{LOCAL_IP}) };
 
 	# Allow one event loop tick for any leaked alarm to fire
 	select(undef, undef, undef, 0.05);

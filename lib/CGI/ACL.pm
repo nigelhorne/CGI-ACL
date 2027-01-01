@@ -313,6 +313,7 @@ result cache and bypass C<deny_cloud()> for specific IP addresses.
 
 C<dns_timeout> is the number of whole seconds that the cloud check waits for
 the DNS before treating the client as a non-cloud host.  The default is 2.
+A timeout is not cached, so the next call for that client looks it up again.
 
 Constructor arguments may also be supplied via environment variables of the
 form C<CGI__ACL__E<lt>fieldE<gt>> or via a config file; see L<Object::Configure>
@@ -803,7 +804,7 @@ be denied by other rules).
 
 DNS lookups are performed synchronously, using L<Net::DNS>.  They give up
 after C<dns_timeout> seconds (default 2), and the client is then treated as a
-non-cloud host.
+non-cloud host.  That answer is not cached, so the next call tries again.
 
 =head3 API SPECIFICATION
 
@@ -1306,6 +1307,11 @@ sub _verified_rdns :Protected {
 	# alarm() takes whole seconds, and 0 would switch it off
 	$timeout = $DNS_TIMEOUT unless(defined($timeout) && ($timeout =~ /\A[1-9][0-9]*\z/));
 
+	# A DNS timeout die is internal control flow, caught by all_denied().
+	# Hide it from any caller-installed __DIE__ hook (CGI::Carp,
+	# Carp::Always, ...) which would otherwise log it as an error.
+	local $SIG{__DIE__} = 'DEFAULT';
+
 	# Determine address family and produce the packed binary address
 	my ($family, $packed);
 	if($ip =~ /:/) {
@@ -1329,10 +1335,6 @@ sub _verified_rdns :Protected {
 	if($^O ne 'MSWin32') {
 		# Non-Windows: guard against indefinitely-blocking DNS calls
 		local $SIG{ALRM} = sub { die "DNS timeout: $ip" };
-		# The timeout die is internal control flow, caught by the eval below.
-		# Hide it from any caller-installed __DIE__ hook (CGI::Carp,
-		# Carp::Always, ...) which would otherwise log it as an error.
-		local $SIG{__DIE__} = 'DEFAULT';
 		# This bounds the two lookups together.  It cannot interrupt the
 		# system resolver, which is why they are made with Net::DNS
 		my $old_alarm = alarm($timeout) // 0;
@@ -1349,7 +1351,11 @@ sub _verified_rdns :Protected {
 		};
 		# Belt-and-suspenders: restore the previous alarm whether eval threw or not
 		alarm($old_alarm);
-		return if $@ || !$hostname;
+		my $err = $@;
+		undef $@;
+		# A timeout is not an answer: pass it on, so that it isn't cached
+		die $err if($err =~ /\ADNS timeout:/);
+		return if($err || !$hostname);
 	} else {
 		# Windows: no alarm support; perform lookups synchronously
 		$hostname = _reverse_lookup($canonical, $packed, $family, $timeout) or return;
@@ -1371,24 +1377,31 @@ sub _verified_rdns :Protected {
 #             $timeout - the number of seconds to wait for an answer.
 #
 # Exit:       Returns the matching records, or an empty list if there is no
-#             answer, including when Net::DNS itself fails.
+#             answer, including when Net::DNS itself fails.  Dies with
+#             "DNS timeout: ..." if no answer arrives in time.
 #
 # Side effects: Reads the system's resolver configuration and performs a DNS
 #               lookup.
 sub _query {
 	my ($name, $type, $timeout) = @_;
 
-	my $reply = eval {
-		Net::DNS::Resolver->new(
+	my ($resolver, $reply);
+	eval {
+		$resolver = Net::DNS::Resolver->new(
 			retry => 1,
 			retrans => $timeout,
 			udp_timeout => $timeout,
 			tcp_timeout => $timeout,
-		)->send($name, $type);
+		);
+		$reply = $resolver->send($name, $type);
 	};
 	# The alarm which bounds the caller must not be swallowed here
 	die $@ if($@ =~ /\ADNS timeout:/);
 	undef $@;
+
+	# Net::DNS may give up before the caller's alarm does
+	die "DNS timeout: $name\n"
+		if(!$reply && $resolver && ($resolver->errorstring() =~ /timed out/));
 
 	return $reply ? (grep { $_->type() eq $type } $reply->answer()) : ();
 }
@@ -1547,7 +1560,8 @@ matches a cloud pattern could be falsely denied.
 
 DNS lookups are synchronous.  Each uncached IP can be delayed by up to
 C<dns_timeout> seconds (on Windows, by up to that for each of the two lookups).
-A cloud host whose name server is slower than that is not detected.
+A cloud host whose name server is slower than that is not detected, and
+every request from such a client waits again, as timeouts are not cached.
 Lookups of public addresses do not read the F<hosts> file.  For persistent processes
 (FastCGI, mod_perl) the built-in per-object cache (C<$CLOUD_CACHE_TTL> seconds)
 mitigates this significantly.
@@ -1560,13 +1574,11 @@ maintains an independent cache.
 
 =item *
 
-Private methods (C<_is_cloud_host>, C<_verified_rdns>, C<_rdns_forward>,
-C<_set_countries>) are not enforced as private with
-C<Sub::Private> because this module's white-box test suite (C<t/function.t>,
-C<t/extended_tests.t>, etc.) calls them directly by fully-qualified name to
-exercise specific code paths.  The C<namespace::clean> pragma removes them
-from the object's method dispatch table, and the C<_> naming convention
-signals their internal nature.
+C<_is_cloud_host>, C<_verified_rdns> and C<_set_countries> are protected with
+L<Sub::Protected>: only this class and its subclasses may call them.  The check
+is skipped when C<$ENV{HARNESS_ACTIVE}> is set, as it is under C<prove>, so that
+white-box tests can call them.  The other private methods are not protected;
+the leading C<_> is all that marks them as internal.
 
 =item *
 

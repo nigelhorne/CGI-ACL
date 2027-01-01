@@ -32,6 +32,7 @@ for my $case ([ 'the default', {}, 2 ], [ 'dns_timeout => 1', { dns_timeout => 1
 
 	cmp_ok($taken, '>=', $seconds - 0.5, "$name: the name server was waited for");
 	cmp_ok($taken, '<', $seconds + 1.5, "$name: and then given up on");
+	ok(!$acl->{_cloud_cache}{$ENV{'REMOTE_ADDR'}}, "$name: a timeout is not cached");
 }
 
 done_testing();

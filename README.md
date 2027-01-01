@@ -233,6 +233,7 @@ result cache and bypass `deny_cloud()` for specific IP addresses.
 
 `dns_timeout` is the number of whole seconds that the cloud check waits for
 the DNS before treating the client as a non-cloud host.  The default is 2.
+A timeout is not cached, so the next call for that client looks it up again.
 
 Constructor arguments may also be supplied via environment variables of the
 form `CGI__ACL__<field>` or via a config file; see [Object::Configure](https://metacpan.org/pod/Object%3A%3AConfigure)
@@ -540,7 +541,7 @@ be denied by other rules).
 
 DNS lookups are performed synchronously, using [Net::DNS](https://metacpan.org/pod/Net%3A%3ADNS).  They give up
 after `dns_timeout` seconds (default 2), and the client is then treated as a
-non-cloud host.
+non-cloud host.  That answer is not cached, so the next call tries again.
 
 ### API SPECIFICATION
 
@@ -797,20 +798,19 @@ not be detected.  Conversely, a legitimate host whose PTR record accidentally
 matches a cloud pattern could be falsely denied.
 - DNS lookups are synchronous.  Each uncached IP can be delayed by up to
 `dns_timeout` seconds (on Windows, by up to that for each of the two lookups).
-A cloud host whose name server is slower than that is not detected.
+A cloud host whose name server is slower than that is not detected, and
+every request from such a client waits again, as timeouts are not cached.
 Lookups of public addresses do not read the `hosts` file.  For persistent processes
 (FastCGI, mod\_perl) the built-in per-object cache (`$CLOUD_CACHE_TTL` seconds)
 mitigates this significantly.
 - The per-object DNS result cache is neither shared between processes nor
 persistent across objects.  Under a pre-forking server each worker child
 maintains an independent cache.
-- Private methods (`_is_cloud_host`, `_verified_rdns`, `_rdns_forward`,
-`_set_countries`) are not enforced as private with
-`Sub::Private` because this module's white-box test suite (`t/function.t`,
-`t/extended_tests.t`, etc.) calls them directly by fully-qualified name to
-exercise specific code paths.  The `namespace::clean` pragma removes them
-from the object's method dispatch table, and the `_` naming convention
-signals their internal nature.
+- `_is_cloud_host`, `_verified_rdns` and `_set_countries` are protected with
+[Sub::Protected](https://metacpan.org/pod/Sub%3A%3AProtected): only this class and its subclasses may call them.  The check
+is skipped when `$ENV{HARNESS_ACTIVE}` is set, as it is under `prove`, so that
+white-box tests can call them.  The other private methods are not protected;
+the leading `_` is all that marks them as internal.
 - An optional rate-limiting feature (to block brute-force attacks) has not yet
 been implemented.  It would require persistent shared state (e.g. Redis or an
 in-memory cache) beyond this module's current dependency set.

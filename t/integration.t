@@ -19,9 +19,11 @@ use Socket qw(AF_INET);
 # Load the module under test (and key integration partners)
 BEGIN {
 	use_ok('CGI::ACL')           or BAIL_OUT('CGI::ACL failed to load');
-	use_ok('CGI::Lingua')        or BAIL_OUT('CGI::Lingua failed to load');
 	use_ok('Object::Configure')  or BAIL_OUT('Object::Configure failed to load');
 }
+
+# Needs Perl 5.26, so the subtests which use it are skipped without it
+my $have_lingua = eval { require CGI::Lingua; 1 };
 
 # ── Configuration ────────────────────────────────────────────────────────────
 
@@ -98,7 +100,7 @@ my $ripe_ok = 1;
 
 # Pre-resolve RIPE IPs once: populates the lingua cache and detects rate-limiting.
 # Using lingua_for() here means zero additional WHOIS calls inside the subtests.
-for my $ip (sort keys %_ripe_ips) {
+for my $ip ($have_lingua ? sort keys %_ripe_ips : ()) {
 	my $country = do { local $SIG{__WARN__} = sub {}; lingua_for($ip)->country() };
 	unless(defined $country) {
 		$ripe_ok = 0;
@@ -111,6 +113,7 @@ for my $ip (sort keys %_ripe_ips) {
 # Purpose: the exact example from the module POD must work end-to-end
 # ─────────────────────────────────────────────────────────────────────────────
 subtest 'SYNOPSIS workflow: UK-only subnet site' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	# Build the ACL described in the SYNOPSIS
 	my $acl = CGI::ACL->new()
 		->deny_country($config{WILDCARD})
@@ -209,6 +212,7 @@ subtest 'Stateful IP workflow: multiple allow_ip calls accumulate' => sub {
 # Purpose: modifying a clone must not affect the original, and vice versa
 # ─────────────────────────────────────────────────────────────────────────────
 subtest 'Clone isolation: clone inherits state but is independent' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	# Build a base ACL with one restriction
 	my $base = CGI::ACL->new()->deny_country($config{COUNTRY_BR});
 
@@ -264,6 +268,7 @@ subtest 'Concurrent instances: independent access policies' => sub {
 # Purpose: test real GeoIP lookup + deny_country working together
 # ─────────────────────────────────────────────────────────────────────────────
 subtest 'CGI::Lingua integration: deny_country with real GeoIP' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	plan skip_all => 'RIPE WHOIS rate-limited; run again later' unless $ripe_ok;
 
 	my $acl = CGI::ACL->new()->deny_country($config{COUNTRY_RU});
@@ -277,6 +282,7 @@ subtest 'CGI::Lingua integration: deny_country with real GeoIP' => sub {
 
 # Purpose: wildcard deny with an explicit allow list
 subtest 'CGI::Lingua integration: wildcard deny + allow_country workflow' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	# Deny everything except US
 	my $acl = CGI::ACL->new()
 		->deny_country($config{WILDCARD})
@@ -297,6 +303,7 @@ subtest 'CGI::Lingua integration: wildcard deny + allow_country workflow' => sub
 
 # Purpose: lingua->country() is actually invoked when CGI::ACL checks countries
 subtest 'CGI::Lingua integration: lingua->country() is called by all_denied' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	# Install a spy on CGI::Lingua::country — pass-through, just counts calls
 	my $spy = spy 'CGI::Lingua::country';
 
@@ -316,6 +323,7 @@ subtest 'CGI::Lingua integration: lingua->country() is called by all_denied' => 
 
 # Purpose: multiple country restrictions in an arrayref work correctly
 subtest 'CGI::Lingua integration: arrayref of denied countries' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	plan skip_all => 'RIPE WHOIS rate-limited; run again later' unless $ripe_ok;
 
 	my $acl = CGI::ACL->new()->deny_country(country => [$config{COUNTRY_RU}, $config{COUNTRY_BR}]);
@@ -330,6 +338,7 @@ subtest 'CGI::Lingua integration: arrayref of denied countries' => sub {
 # Purpose: when an IP is in the allow-list, country is not consulted
 # ─────────────────────────────────────────────────────────────────────────────
 subtest 'IP allow-list overrides country deny (IP match short-circuits country check)' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	plan skip_all => 'RIPE WHOIS rate-limited; run again later' unless $ripe_ok;
 
 	my $acl = CGI::ACL->new()
@@ -448,6 +457,7 @@ subtest 'Constructor: pre-seeded allowed_ips hash is respected' => sub {
 # Purpose: verify the evaluation order documented in the POD
 # ─────────────────────────────────────────────────────────────────────────────
 subtest 'Combined restrictions: all rule types active (deny_cloud + IP + country)' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	# Build a mock for DNS to make the test deterministic
 	my $guard = mock_scoped 'CGI::ACL::_verified_rdns' => sub {
 		return $config{AWS_HOST} if $_[0] eq $config{RFC_IP_1};
@@ -491,6 +501,7 @@ subtest 'POD edge case: localhost is NOT auto-allowed once any restriction is se
 # POD says: "allow_country() has no effect unless deny_country('*') has been
 # called first."
 subtest 'POD edge case: allow_country alone does not restrict access' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	# Only allow_country is set — no wildcard deny
 	my $acl = CGI::ACL->new()->allow_country($config{COUNTRY_GB});
 
@@ -562,6 +573,7 @@ subtest 'Method chaining: all setters return $self' => sub {
 # Purpose: ensure every public method returns the documented type
 # ─────────────────────────────────────────────────────────────────────────────
 subtest 'Return value schemas match POD specifications' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	my $acl = CGI::ACL->new();
 
 	# new() → OBJECT
@@ -591,6 +603,7 @@ subtest 'Return value schemas match POD specifications' => sub {
 # to deny_country('*') in a real multi-step workflow
 # ─────────────────────────────────────────────────────────────────────────────
 subtest 'deny_all_countries() workflow: permit-list with real GeoIP' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	# POD: "Sugar for deny_country('*'); switches all_denied() into default-deny
 	# mode for country checks."  Build two ACLs — one using the sugar, one using
 	# deny_country('*') directly — and verify both produce identical results.
@@ -668,6 +681,7 @@ subtest 'Clone isolation: cloud cache is cleared on clone, forcing fresh DNS loo
 # Purpose: modifying one object's country set must never bleed into another
 # ─────────────────────────────────────────────────────────────────────────────
 subtest 'Concurrent ACLs: independent country deny policies do not share state' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	plan skip_all => 'RIPE WHOIS rate-limited; run again later' unless $ripe_ok;
 
 	# ACL A denies Russia; ACL B denies the UK.  Each must act independently.
@@ -700,6 +714,7 @@ subtest 'Concurrent ACLs: independent country deny policies do not share state' 
 # restriction types active simultaneously (cloud + IP + deny-all + allow-country)
 # ─────────────────────────────────────────────────────────────────────────────
 subtest 'SYNOPSIS §5: production-grade combined policy (cloud + IP + deny-all + allow-country)' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	my $guard = mock_scoped 'CGI::ACL::_verified_rdns' => sub {
 		return $config{AWS_HOST} if $_[0] eq $config{RFC_IP_1};
 		return undef;
@@ -737,6 +752,7 @@ subtest 'SYNOPSIS §5: production-grade combined policy (cloud + IP + deny-all +
 # base restrictions while adding route-specific ones independently
 # ─────────────────────────────────────────────────────────────────────────────
 subtest 'SYNOPSIS §6: base ACL cloned for route-specific admin policy' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	my $guard = mock_scoped 'CGI::ACL::_verified_rdns' => sub { undef };
 
 	# Base ACL: deny cloud + permit US only (used by all public routes)

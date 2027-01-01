@@ -35,7 +35,7 @@ WriteMakefile(
 		'Socket' => '2.000',
 		'Sub::Protected' => 0,
 	}, TEST_REQUIRES => {
-		'CGI::Lingua' => 0.15,
+		($] >= 5.026 ? ('CGI::Lingua' => '0.15') : ()),	# needs Perl 5.26; the tests which use it skip without it
 		'English' => 0,
 		'IPC::System::Simple' => 0,
 		'Readonly' => 0,

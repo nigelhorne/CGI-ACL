@@ -2,6 +2,7 @@
 
 use strict;
 use warnings;
+use Test::Needs 'CGI::Lingua';	# not available before Perl 5.26
 use Test::Most tests => 38;
 use Test::Carp;
 use Test::NoWarnings;

@@ -10,6 +10,7 @@ README
 README.md
 t/00-load.t
 t/30-basics.t
+t/all-fuzz.t
 t/boiler.t
 t/cgi_security.t
 t/changes.t
@@ -19,13 +20,13 @@ t/coverage.t
 t/critic.t
 t/cv.t
 t/deny_cloud.t
-t/dns_timeout.t
-t/forward_all.t
 t/dist.t
+t/dns_timeout.t
 t/edge_cases.t
 t/eof.t
 t/eol.t
 t/extended_tests.t
+t/forward_all.t
 t/function.t
 t/gv.t
 t/integration.t
@@ -36,8 +37,8 @@ t/logic_reducer.t
 t/manifest.t
 t/metrics.t
 t/mutant_killers.t
-t/no_lookup.t
 t/no404s.t
+t/no_lookup.t
 t/noop.t
 t/noopentickets.t
 t/noplan.t

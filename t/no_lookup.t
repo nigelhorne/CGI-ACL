@@ -3,6 +3,7 @@ use warnings;
 
 # Something which isn't an address must not be looked up as a host name
 
+use Scalar::Util ();
 use Socket ();
 
 # Imitate a resolver which gives every name an address.  This must be in place
@@ -10,7 +11,9 @@ use Socket ();
 BEGIN {
 	no warnings 'redefine';
 	my $aton = \&Socket::inet_aton;
-	*Socket::inet_aton = sub ($) { $aton->($_[0]) // $aton->('192.0.2.99') };
+	# Keep whatever prototype this version of Socket gives it
+	*Socket::inet_aton = Scalar::Util::set_prototype(
+		sub { $aton->($_[0]) // $aton->('192.0.2.99') }, prototype($aton));
 }
 
 use Test::Most;

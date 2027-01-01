@@ -16,8 +16,10 @@ use Readonly;
 
 BEGIN {
 	use_ok('CGI::ACL')    or BAIL_OUT('CGI::ACL failed to load');
-	use_ok('CGI::Lingua') or BAIL_OUT('CGI::Lingua failed to load');
 }
+
+# Needs Perl 5.26, so the subtests which use it are skipped without it
+my $have_lingua = eval { require CGI::Lingua; 1 };
 
 # Pre-load Net::Whois::IANA and reduce all WHOIS timeouts from 30 s to 5 s.
 # The module embeds the timeout in %IANA at compile time, so we must patch
@@ -110,6 +112,7 @@ my %is_ripe = map { $config{$_} => 1 } qw(IP_GB IP_FR IP_FR2 IP_DE IP_DE2);
 my $ripe_ok = 1;
 
 subtest 'GeoIP sanity: test IPs resolve to expected countries' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	my %expected = (
 		$config{IP_GB} => $config{CC_GB},
 		$config{IP_US} => $config{CC_US},
@@ -152,6 +155,7 @@ SKIP: {
 # ── Locale scenario: English-only site ───────────────────────────────────────
 # Purpose: allow only English-speaking regions (GB and US), deny everything else
 subtest 'English-only site: allow GB and US, deny others' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	my $acl = CGI::ACL->new()
 		->deny_country($config{WILDCARD})
 		->allow_country($config{CC_GB})
@@ -172,6 +176,7 @@ subtest 'English-only site: allow GB and US, deny others' => sub {
 # ── Locale scenario: French-only site ────────────────────────────────────────
 # Purpose: allow only clients from France, deny everyone else
 subtest 'French-only site: allow FR, deny others' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	my $acl = CGI::ACL->new()
 		->deny_country($config{WILDCARD})
 		->allow_country($config{CC_FR});
@@ -192,6 +197,7 @@ subtest 'French-only site: allow FR, deny others' => sub {
 # ── Locale scenario: German-only site ────────────────────────────────────────
 # Purpose: allow only clients from Germany, deny everyone else
 subtest 'German-only site: allow DE, deny others' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	my $acl = CGI::ACL->new()
 		->deny_country($config{WILDCARD})
 		->allow_country($config{CC_DE});
@@ -212,6 +218,7 @@ subtest 'German-only site: allow DE, deny others' => sub {
 # ── Locale scenario: Mandarin-only site ──────────────────────────────────────
 # Purpose: allow only clients from China, deny everyone else
 subtest 'Mandarin-only site: allow CN, deny others' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	my $acl = CGI::ACL->new()
 		->deny_country($config{WILDCARD})
 		->allow_country($config{CC_CN});
@@ -232,6 +239,7 @@ subtest 'Mandarin-only site: allow CN, deny others' => sub {
 # ── Locale scenario: European multilingual site ───────────────────────────────
 # Purpose: allow clients from GB, FR, and DE; deny US and CN
 subtest 'European multilingual site: allow GB+FR+DE, deny US+CN' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	my $acl = CGI::ACL->new()
 		->deny_country($config{WILDCARD})
 		->allow_country($config{CC_GB})
@@ -253,6 +261,7 @@ subtest 'European multilingual site: allow GB+FR+DE, deny US+CN' => sub {
 # ── Locale scenario: globally-available multilingual site ────────────────────
 # Purpose: allow all four language regions; only deny would come from deny_country
 subtest 'Multilingual site: all four locales allowed' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	# Deny all by default, then explicitly permit the four target regions
 	my $acl = CGI::ACL->new()
 		->deny_country($config{WILDCARD})
@@ -279,6 +288,7 @@ subtest 'Multilingual site: all four locales allowed' => sub {
 # ── Locale scenario: explicit deny by language region ───────────────────────
 # Purpose: test deny-listing specific countries without wildcard (default-allow)
 subtest 'Explicit deny: block FR and CN, allow others by default' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	# Default-allow mode: deny only the listed countries
 	my $acl = CGI::ACL->new()
 		->deny_country($config{CC_FR})
@@ -299,6 +309,7 @@ subtest 'Explicit deny: block FR and CN, allow others by default' => sub {
 # ── Locale scenario: arrayref country list ───────────────────────────────────
 # Purpose: verify that passing multiple countries as an arrayref works correctly
 subtest 'Arrayref country list: deny FR+CN in single call' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	# Pass both denied countries as an arrayref in one call
 	my $acl = CGI::ACL->new()
 		->deny_country(country => [$config{CC_FR}, $config{CC_CN}]);
@@ -317,6 +328,7 @@ subtest 'Arrayref country list: deny FR+CN in single call' => sub {
 # ── Locale scenario: case-insensitive country codes ──────────────────────────
 # Purpose: verify that country codes are matched case-insensitively
 subtest 'Case-insensitive country codes: upper and mixed case are accepted' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	# Use uppercase country codes in the ACL (should be normalised to lowercase)
 	my $acl = CGI::ACL->new()
 		->deny_country($config{WILDCARD})
@@ -339,6 +351,7 @@ subtest 'Case-insensitive country codes: upper and mixed case are accepted' => s
 # ── Locale scenario: concurrent locale-specific ACLs ─────────────────────────
 # Purpose: two ACL objects for different regions must not interfere with each other
 subtest 'Concurrent locale ACLs: French site and German site are independent' => sub {
+	plan skip_all => 'CGI::Lingua is not installed' unless $have_lingua;
 	# ACL A: French-only
 	my $acl_fr = CGI::ACL->new()
 		->deny_country($config{WILDCARD})

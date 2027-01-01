@@ -15,7 +15,7 @@ requires 'Sub::Protected';
 requires 'namespace::clean';
 
 on 'test' => sub {
-	requires 'CGI::Lingua', '0.15';
+	requires 'CGI::Lingua', '0.15' if $] >= 5.026;   # needs Perl 5.26; the tests which use it skip without it
 	requires 'English';
 	requires 'IPC::System::Simple';
 	requires 'Readonly';

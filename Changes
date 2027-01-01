@@ -15,6 +15,10 @@ Revision history for CGI-ACL
 	- Fix tests which failed where the resolver answers for any name, or
 	  where there are no locales
 	- The cloud check no longer looks up an invalid IPv4 address as a host name
+	- allow_ip() rejects a CIDR block with an invalid prefix length, instead
+	  of storing an entry which never matches
+	- CGI::ACL::new() with arguments warns and returns undef, instead of dying
+	- deny_country([]) and allow_country([]) no longer croak
 	- A DNS timeout is no longer cached as "not a cloud host", which let a
 	  client past deny_cloud() for the next five minutes
 	- Localise $SIG{__DIE__} to 'DEFAULT' around the DNS lookup in

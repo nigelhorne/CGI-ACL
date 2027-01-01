@@ -239,6 +239,22 @@ Constructor arguments may also be supplied via environment variables of the
 form `CGI__ACL__<field>` or via a config file; see [Object::Configure](https://metacpan.org/pod/Object%3A%3AConfigure)
 for details.
 
+### ARGUMENTS
+
+All optional: `allowed_ips`, `deny_countries` and `allow_countries`
+(hash references keyed by address or lower-case country code), `deny_cloud`
+and `dns_timeout`.  They may be given as a list of pairs or as a hash
+reference.
+
+### RETURNS
+
+A new object, or `undef` if `new` was called as a plain function.
+
+### SIDE EFFECTS
+
+May read configuration files and `CGI__ACL__*` environment variables
+(see [Object::Configure](https://metacpan.org/pod/Object%3A%3AConfigure)).
+
 ### EXAMPLE
 
     # No restrictions (allow all by default)
@@ -260,6 +276,7 @@ for details.
         deny_countries  => { type => 'hashref',  optional => 1 },
         allow_countries => { type => 'hashref',  optional => 1 },
         deny_cloud      => { type => 'boolean',  optional => 1 },
+        dns_timeout     => { type => 'integer',  optional => 1, min => 1 },
     }
 
 #### Output
@@ -270,12 +287,18 @@ for details.
 
 ### MESSAGES
 
-- `CGI::ACL use ->new() not ::new() to instantiate`
+- `CGI::ACL: use ->new() not ::new() to instantiate`
 
     **Severity:** carp (warning).
     **Cause:** `CGI::ACL::new(...)` was called as a plain function instead of
     as a class method.
     **Action:** Change the call to `CGI::ACL->new(...)`.
+
+- `Usage: ...`
+
+    **Severity:** croak (fatal), from [Params::Get](https://metacpan.org/pod/Params%3A%3AGet).
+    **Cause:** The arguments are neither pairs nor a hash reference.
+    **Action:** Pass `name => value` pairs.
 
 ## allow\_ip
 
@@ -308,7 +331,8 @@ by an entry in the set is denied (subject to `deny_cloud` taking precedence).
     A string containing an IPv4 address, an IPv6 address, or a CIDR block
     (e.g. `10.0.0.0/8`).  The format is validated before storage;
     syntactically invalid values are rejected with a carp warning and the
-    object is returned unchanged.
+    object is returned unchanged.  A prefix length must be a number from 0 to 32
+    for IPv4, or 0 to 128 for IPv6.
 
 ### RETURNS
 
@@ -387,6 +411,7 @@ all countries are denied unless they also appear in the allow list set by
 - country (required)
 
     A scalar ISO code, the wildcard `'*'`, or an array reference of ISO codes.
+    An empty array reference does nothing, and `undef` elements are skipped.
 
 ### RETURNS
 
@@ -452,6 +477,7 @@ deny, this method has no observable effect on access decisions.
 - country (required)
 
     A scalar ISO code or an array reference of ISO codes.
+    An empty array reference does nothing, and `undef` elements are skipped.
 
 ### RETURNS
 
@@ -676,6 +702,10 @@ any restriction is configured; call `allow_ip('127.0.0.1')` explicitly.
 
 `1` if access is denied, `0` if access is allowed.
 
+When country restrictions are active, a client whose country cannot be found
+is denied.  That includes a `country()` method which returns a false value,
+dies or does not exist.
+
 ### SIDE EFFECTS
 
 May populate or update `$self->{_cidrlist}` (the memoised CIDR lookup
@@ -702,9 +732,15 @@ cache, keyed by IP address string) as performance optimisations.
 
     **Severity:** carp (warning).
     **Cause:** Country restrictions are active (`deny_country` or
-    `allow_country` was called) but no `lingua` argument was supplied.
+    `deny_all_countries` was called) but no `lingua` argument was supplied.
     **Action:** Pass a `CGI::Lingua` object:
     `all_denied(lingua => $lingua)`.
+
+- `all_denied: lingua must be a blessed object`
+
+    **Severity:** carp (warning).
+    **Cause:** The `lingua` argument is not an object.
+    **Action:** Pass a `CGI::Lingua` object.
 
 ### PSEUDOCODE
 
@@ -846,6 +882,7 @@ in-memory cache) beyond this module's current dependency set.
     ─────────────── AllowIP ──────────────────────────────────────────
       ΔACL
       ip? : IP_Str                 -- must satisfy valid_ip(ip?)
+      -- valid_ip covers addr[/n], with n ≤ 32 (IPv4) or n ≤ 128 (IPv6)
       ─────────────────────────────────────────────────────────────────
       allowed_ips' = allowed_ips₀ // {}   -- initialised on every call
       valid_ip(ip?) ⟹

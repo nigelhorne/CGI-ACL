@@ -319,6 +319,22 @@ Constructor arguments may also be supplied via environment variables of the
 form C<CGI__ACL__E<lt>fieldE<gt>> or via a config file; see L<Object::Configure>
 for details.
 
+=head3 ARGUMENTS
+
+All optional: C<allowed_ips>, C<deny_countries> and C<allow_countries>
+(hash references keyed by address or lower-case country code), C<deny_cloud>
+and C<dns_timeout>.  They may be given as a list of pairs or as a hash
+reference.
+
+=head3 RETURNS
+
+A new object, or C<undef> if C<new> was called as a plain function.
+
+=head3 SIDE EFFECTS
+
+May read configuration files and C<CGI__ACL__*> environment variables
+(see L<Object::Configure>).
+
 =head3 EXAMPLE
 
     # No restrictions (allow all by default)
@@ -340,6 +356,7 @@ for details.
         deny_countries  => { type => 'hashref',  optional => 1 },
         allow_countries => { type => 'hashref',  optional => 1 },
         deny_cloud      => { type => 'boolean',  optional => 1 },
+        dns_timeout     => { type => 'integer',  optional => 1, min => 1 },
     }
 
 =head4 Output
@@ -352,12 +369,18 @@ for details.
 
 =over 4
 
-=item C<< CGI::ACL use ->new() not ::new() to instantiate >>
+=item C<< CGI::ACL: use ->new() not ::new() to instantiate >>
 
 B<Severity:> carp (warning).
 B<Cause:> C<CGI::ACL::new(...)> was called as a plain function instead of
 as a class method.
 B<Action:> Change the call to C<< CGI::ACL->new(...) >>.
+
+=item C<Usage: ...>
+
+B<Severity:> croak (fatal), from L<Params::Get>.
+B<Cause:> The arguments are neither pairs nor a hash reference.
+B<Action:> Pass C<< name => value >> pairs.
 
 =back
 
@@ -366,14 +389,17 @@ B<Action:> Change the call to C<< CGI::ACL->new(...) >>.
 sub new {
 	my $class = shift;
 
+	# Handle the rare case of being called as a plain function: CGI::ACL::new().
+	# Any first argument is then in $class, so check before parsing the rest
+	if(!defined($class) || (!blessed($class) && (ref($class) || !$class->isa(__PACKAGE__)))) {
+		Carp::carp(__PACKAGE__ . ': use ->new() not ::new() to instantiate');
+		return;
+	}
+
 	# Parse arguments uniformly (hashref, named pairs, or no args)
 	my $params = Params::Get::get_params(undef, \@_);
 
-	# Handle the rare case of being called as a plain function: CGI::ACL::new()
-	if(!defined($class)) {
-		Carp::carp(__PACKAGE__ . ': use ->new() not ::new() to instantiate');
-		return;
-	} elsif(blessed($class)) {
+	if(blessed($class)) {
 		# Called on an existing object: return a clone with deep-copied sub-hashes
 		# so that mutations to the clone do not affect the original.
 		$params //= {};
@@ -438,7 +464,8 @@ by an entry in the set is denied (subject to C<deny_cloud> taking precedence).
 A string containing an IPv4 address, an IPv6 address, or a CIDR block
 (e.g. C<10.0.0.0/8>).  The format is validated before storage;
 syntactically invalid values are rejected with a carp warning and the
-object is returned unchanged.
+object is returned unchanged.  A prefix length must be a number from 0 to 32
+for IPv4, or 0 to 128 for IPv6.
 
 =back
 
@@ -523,15 +550,18 @@ sub allow_ip {
 	# IP check finds no match → all_denied returns 1 (deny — fail-closed).
 	$self->{allowed_ips} //= {};
 
-	# Validate format before storage: extract the base address (stripping any
-	# prefix length) and confirm it is a syntactically valid IPv4 or IPv6 address.
+	# Validate format before storage: the address must be syntactically valid
+	# IPv4 or IPv6, and any prefix length must be in range for that family.
 	# Rejecting invalid strings prevents memory accumulation in persistent processes
 	# and eliminates the O(n) eval overhead per cidradd on bad entries.
-	my ($base) = $ip =~ /\A([^\/]+)/;
+	my ($base, $prefix) = $ip =~ m{\A([^/]+)(?:/(.*))?\z}s;
 	unless(
 		defined($base) && (
 			$base =~ /\A$RE{net}{IPv4}\z/o ||
 			$base =~ /\A$RE{net}{IPv6}\z/o
+		) && (
+			!defined($prefix) ||
+			(($prefix =~ /\A[0-9]{1,3}\z/) && ($prefix <= (($base =~ /:/) ? 128 : 32)))
 		)
 	) {
 		# Truncate the offending value in the message to prevent log flooding
@@ -578,6 +608,7 @@ C<allow_country()>.
 =item country (required)
 
 A scalar ISO code, the wildcard C<'*'>, or an array reference of ISO codes.
+An empty array reference does nothing, and C<undef> elements are skipped.
 
 =back
 
@@ -639,7 +670,9 @@ sub deny_country {
 	}
 
 	# Guard 2: require a non-undef 'country' value
-	my $c = @_ ? Params::Get::get_params('country', @_)->{'country'} : undef;
+	# get_params() croaks on an empty arrayref, so take a lone one as it is
+	my $c = ($ref eq 'ARRAY' && @_ == 1) ? $_[0]
+		: @_ ? Params::Get::get_params('country', @_)->{'country'} : undef;
 	unless(defined $c) {
 		Carp::carp('Usage: deny_country($country)');
 		return $self;
@@ -680,6 +713,7 @@ deny, this method has no observable effect on access decisions.
 =item country (required)
 
 A scalar ISO code or an array reference of ISO codes.
+An empty array reference does nothing, and C<undef> elements are skipped.
 
 =back
 
@@ -741,7 +775,9 @@ sub allow_country {
 	}
 
 	# Guard 2: require a non-undef 'country' value
-	my $c = @_ ? Params::Get::get_params('country', @_)->{'country'} : undef;
+	# get_params() croaks on an empty arrayref, so take a lone one as it is
+	my $c = ($ref eq 'ARRAY' && @_ == 1) ? $_[0]
+		: @_ ? Params::Get::get_params('country', @_)->{'country'} : undef;
 	unless(defined $c) {
 		Carp::carp('Usage: allow_country($country)');
 		return $self;
@@ -986,6 +1022,10 @@ are active; ignored otherwise.
 
 C<1> if access is denied, C<0> if access is allowed.
 
+When country restrictions are active, a client whose country cannot be found
+is denied.  That includes a C<country()> method which returns a false value,
+dies or does not exist.
+
 =head3 SIDE EFFECTS
 
 May populate or update C<< $self->{_cidrlist} >> (the memoised CIDR lookup
@@ -1014,9 +1054,15 @@ cache, keyed by IP address string) as performance optimisations.
 
 B<Severity:> carp (warning).
 B<Cause:> Country restrictions are active (C<deny_country> or
-C<allow_country> was called) but no C<lingua> argument was supplied.
+C<deny_all_countries> was called) but no C<lingua> argument was supplied.
 B<Action:> Pass a C<CGI::Lingua> object:
 C<all_denied(lingua =E<gt> $lingua)>.
+
+=item C<all_denied: lingua must be a blessed object>
+
+B<Severity:> carp (warning).
+B<Cause:> The C<lingua> argument is not an object.
+B<Action:> Pass a C<CGI::Lingua> object.
 
 =back
 
@@ -1620,6 +1666,7 @@ in-memory cache) beyond this module's current dependency set.
     ─────────────── AllowIP ──────────────────────────────────────────
       ΔACL
       ip? : IP_Str                 -- must satisfy valid_ip(ip?)
+      -- valid_ip covers addr[/n], with n ≤ 32 (IPv4) or n ≤ 128 (IPv6)
       ─────────────────────────────────────────────────────────────────
       allowed_ips' = allowed_ips₀ // {}   -- initialised on every call
       valid_ip(ip?) ⟹

@@ -695,28 +695,23 @@ subtest 'allow_ip(): hashref {ip => $addr} is a documented positive path' => sub
 	is(denied_at($acl, $config{VALID_IP2}), 1, 'hashref form allow_ip: other IP still denied');
 };
 
-subtest 'allow_ip(): valid IP with impossible CIDR prefix — no carp, eval guard, denied' => sub {
-	# '192.0.2.1' is a valid IPv4 base address so format validation passes (no carp).
-	# '/33' is an impossible IPv4 prefix; Net::CIDR::cidradd dies.  The eval guard
-	# in all_denied() catches the die, the CIDR list ends up empty, and every IP is
-	# denied — no crash, fail-closed behaviour.
+subtest 'allow_ip(): valid IP with impossible CIDR prefix is rejected' => sub {
+	# '/33' is an impossible IPv4 prefix, so the block is refused like any
+	# other invalid value
 	my $acl = CGI::ACL->new();
-
-	# No carp should be emitted (base IP is valid; only the prefix is bad)
 	my $ret;
-	warning_is { $ret = $acl->allow_ip($INVALID_CIDR_PFX) } undef,
-		'allow_ip(valid-IP/bad-prefix) emits no warning';
+	warning_like { $ret = $acl->allow_ip($INVALID_CIDR_PFX) }
+		qr/is not a valid IP address or CIDR block/, 'allow_ip(valid-IP/bad-prefix) warns';
 	is($ret, $acl, 'returns $self on bad-prefix entry');
+	is_deeply($acl->{allowed_ips}, {}, 'nothing is stored, but the list exists');
+	is(denied_at($acl, '192.0.2.1'), 1, 'fail-closed: base IP denied');
 
-	# The stored entry has a valid-looking key but cidradd will fail at lookup time
-	ok(defined($acl->{allowed_ips}),    'allowed_ips is defined (guard sees IP restriction)');
-	ok($acl->{allowed_ips}{$INVALID_CIDR_PFX}, 'bad-prefix entry is stored under its original key');
-
-	# Fail-closed: no IP should match, even the base address
-	my $result = eval { denied_at($acl, '192.0.2.1') };
-	ok(!$@,        'all_denied() does not throw on bad-prefix CIDR entry');
+	# new() does not validate a seeded list, so all_denied() must still cope
+	# with cidradd dying on such an entry
+	my $seeded = CGI::ACL->new(allowed_ips => { $INVALID_CIDR_PFX => 1 });
+	my $result = eval { denied_at($seeded, '192.0.2.1') };
+	ok(!$@, 'all_denied() does not throw on a seeded bad-prefix entry');
 	is($result, 1, 'fail-closed: base IP denied (CIDR range lookup failed)');
-	diag "all_denied with bad CIDR prefix: $result" if $ENV{TEST_VERBOSE};
 };
 
 subtest 'allow_ip(): IPv6 CIDR block allows addresses inside the range' => sub {

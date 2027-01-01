@@ -28,6 +28,7 @@ on 'test' => sub {
 	requires 'Test::Most';
 	requires 'Test::Needs';
 	requires 'Test::NoWarnings';
+	requires 'Test::Permissions' if $] >= 5.026;   # needs Perl 5.26; the tests which use it skip without it
 	requires 'Test::Returns', '0.03';
 	requires 'Test::Warn';
 	requires 'Test::Without::Module';

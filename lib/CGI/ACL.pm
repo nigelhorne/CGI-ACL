@@ -326,6 +326,10 @@ All optional: C<allowed_ips>, C<deny_countries> and C<allow_countries>
 and C<dns_timeout>.  They may be given as a list of pairs or as a hash
 reference.
 
+Each of the three lists may also be an array reference, or a string with the
+values separated by commas or spaces, which is the only form an environment
+variable can take.  Addresses are checked as by C<allow_ip()>.
+
 =head3 RETURNS
 
 A new object, or C<undef> if C<new> was called as a plain function.
@@ -352,9 +356,9 @@ May read configuration files and C<CGI__ACL__*> environment variables
 
     # Compatible with Params::Validate::Strict:
     {
-        allowed_ips     => { type => 'hashref',  optional => 1 },
-        deny_countries  => { type => 'hashref',  optional => 1 },
-        allow_countries => { type => 'hashref',  optional => 1 },
+        allowed_ips     => { type => [ 'hashref', 'arrayref', 'string' ], optional => 1 },
+        deny_countries  => { type => [ 'hashref', 'arrayref', 'string' ], optional => 1 },
+        allow_countries => { type => [ 'hashref', 'arrayref', 'string' ], optional => 1 },
         deny_cloud      => { type => 'boolean',  optional => 1 },
         dns_timeout     => { type => 'integer',  optional => 1, min => 1 },
     }
@@ -375,6 +379,13 @@ B<Severity:> carp (warning).
 B<Cause:> C<CGI::ACL::new(...)> was called as a plain function instead of
 as a class method.
 B<Action:> Change the call to C<< CGI::ACL->new(...) >>.
+
+=item C<< CGI::ACL: <field> must be a string, an array or a hash reference >>
+
+B<Severity:> croak (fatal).
+B<Cause:> C<allowed_ips>, C<deny_countries> or C<allow_countries> was given
+some other kind of value, such as a code reference.
+B<Action:> Give a list, as described in ARGUMENTS.
 
 =item C<Usage: ...>
 
@@ -420,7 +431,7 @@ sub new {
 		my %safe_params = map  { $_ => $params->{$_} }
 		                  grep { !/\A_/xms }
 		                  keys %{$params};
-		return bless { %copy, %safe_params }, ref($class);
+		return _normalise(bless { %copy, %safe_params }, ref($class));
 	}
 
 	# Merge any config-file or environment-variable overrides, then strip any
@@ -428,7 +439,43 @@ sub new {
 	# config file.  Private state must be derived at runtime, not supplied externally.
 	my $cfg = Object::Configure::configure($class, $params);
 	delete $cfg->{$_} for grep { /\A_/xms } keys %{$cfg};
-	return bless $cfg, $class;
+	return _normalise(bless $cfg, $class);
+}
+
+# _normalise
+#
+# Purpose:    Turns the values given to new() for the three lists into the
+#             hashes which the rest of the module expects.  Environment
+#             variables and config files can supply a string or an array.
+#
+# Entry:      $self - a newly blessed object.
+#
+# Exit:       Returns $self.  Croaks if a value is some other kind of thing.
+#
+# Side effects: Carps, through allow_ip(), about invalid addresses.
+sub _normalise {
+	my $self = shift;
+
+	for my $key (qw(allowed_ips deny_countries allow_countries)) {
+		my $value = $self->{$key};
+		next if(!defined($value) || (ref($value) eq 'HASH'));
+
+		Carp::croak(__PACKAGE__, ": $key must be a string, an array or a hash reference")
+			if(ref($value) && (ref($value) ne 'ARRAY'));
+
+		# A string may list several values, separated by commas or spaces
+		my @values = ref($value) ? @{$value} : grep { length } split(/[\s,]+/, $value);
+		delete $self->{$key};
+
+		if($key eq 'allowed_ips') {
+			# An address list was asked for, so even an empty one denies
+			$self->{$key} = {};
+			$self->allow_ip($_) for @values;
+		} elsif(@values) {
+			_set_countries($self->{$key} = {}, \@values);
+		}
+	}
+	return $self;
 }
 
 =head2 allow_ip

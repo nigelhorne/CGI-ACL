@@ -246,6 +246,10 @@ All optional: `allowed_ips`, `deny_countries` and `allow_countries`
 and `dns_timeout`.  They may be given as a list of pairs or as a hash
 reference.
 
+Each of the three lists may also be an array reference, or a string with the
+values separated by commas or spaces, which is the only form an environment
+variable can take.  Addresses are checked as by `allow_ip()`.
+
 ### RETURNS
 
 A new object, or `undef` if `new` was called as a plain function.
@@ -272,9 +276,9 @@ May read configuration files and `CGI__ACL__*` environment variables
 
     # Compatible with Params::Validate::Strict:
     {
-        allowed_ips     => { type => 'hashref',  optional => 1 },
-        deny_countries  => { type => 'hashref',  optional => 1 },
-        allow_countries => { type => 'hashref',  optional => 1 },
+        allowed_ips     => { type => [ 'hashref', 'arrayref', 'string' ], optional => 1 },
+        deny_countries  => { type => [ 'hashref', 'arrayref', 'string' ], optional => 1 },
+        allow_countries => { type => [ 'hashref', 'arrayref', 'string' ], optional => 1 },
         deny_cloud      => { type => 'boolean',  optional => 1 },
         dns_timeout     => { type => 'integer',  optional => 1, min => 1 },
     }
@@ -293,6 +297,13 @@ May read configuration files and `CGI__ACL__*` environment variables
     **Cause:** `CGI::ACL::new(...)` was called as a plain function instead of
     as a class method.
     **Action:** Change the call to `CGI::ACL->new(...)`.
+
+- `CGI::ACL: <field> must be a string, an array or a hash reference`
+
+    **Severity:** croak (fatal).
+    **Cause:** `allowed_ips`, `deny_countries` or `allow_countries` was given
+    some other kind of value, such as a code reference.
+    **Action:** Give a list, as described in ARGUMENTS.
 
 - `Usage: ...`
 

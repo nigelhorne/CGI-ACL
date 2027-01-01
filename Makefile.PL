@@ -48,6 +48,7 @@ WriteMakefile(
 		'Test::Most' => 0,
 		'Test::Needs' => 0,
 		'Test::NoWarnings' => 0,
+		($] >= 5.026 ? ('Test::Permissions' => '0') : ()),	# needs Perl 5.26; the tests which use it skip without it
 		'Test::Returns' => 0.03,
 		'Test::Warn' => 0,
 		'Test::Without::Module' => 0,

@@ -86,6 +86,7 @@ Readonly my %MESSAGE => (
 
 my %ledger = map { $_ => 1 } (
 	'msg new: plain function', 'msg new: bad arguments',
+	'msg new: bad list',
 	'msg allow_ip: usage', 'msg allow_ip: invalid',
 	'msg deny_country: usage', 'msg allow_country: usage',
 	'msg all_denied: usage', 'msg all_denied: not blessed',
@@ -324,6 +325,22 @@ subtest 'new(): called as a plain function warns and returns undef' => sub {
 subtest 'new(): arguments which cannot be parsed are fatal' => sub {
 	throws_ok { CGI::ACL->new('junk') } qr/\AUsage: /, 'a lone scalar croaks';
 	covered('msg new: bad arguments');
+};
+
+subtest 'new(): each list may be a string or an array' => sub {
+	for my $value ($config{safe_ip}, "$config{safe_ip}, $config{cidr}", [ $config{safe_ip} ]) {
+		my $acl = CGI::ACL->new(allowed_ips => $value);
+		is(denied_at($acl, $config{safe_ip}), 0, 'listed address');
+		is(denied_at($acl, $config{safe_ip_2}), 1, 'other address');
+	}
+	is(denied_at(CGI::ACL->new(allowed_ips => ''), $config{safe_ip}), 1, 'an empty list admits nobody');
+	is(denied_at(CGI::ACL->new(deny_countries => ''), $config{safe_ip}), 0,
+		'an empty country list denies nobody');
+
+	throws_ok { CGI::ACL->new(deny_countries => \'cn') }
+		qr/\ACGI::ACL: deny_countries must be a string, an array or a hash reference/,
+		'anything else croaks';
+	covered('msg new: bad list');
 };
 
 subtest 'new(): a missing config_file is fatal' => sub {

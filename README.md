@@ -232,8 +232,10 @@ allow an attacker with environment-variable access to pre-seed the DNS
 result cache and bypass `deny_cloud()` for specific IP addresses.
 
 `dns_timeout` is the number of whole seconds that the cloud check waits for
-the DNS before treating the client as a non-cloud host.  The default is 2.
-A timeout is not cached, so the next call for that client looks it up again.
+the DNS before treating the client as a non-cloud host.  It may be from 1 to
+3600; the default, also used for any other value, is 2.
+A timeout, or any other failure to get a reply, is not cached, so the next
+call for that client looks it up again.
 
 Constructor arguments may also be supplied via environment variables of the
 form `CGI__ACL__<field>` or via a config file; see [Object::Configure](https://metacpan.org/pod/Object%3A%3AConfigure)
@@ -297,6 +299,13 @@ May read configuration files and `CGI__ACL__*` environment variables
     **Cause:** `CGI::ACL::new(...)` was called as a plain function instead of
     as a class method.
     **Action:** Change the call to `CGI::ACL->new(...)`.
+
+- `CGI::ACL: Object::Configure returned no settings`
+
+    **Severity:** croak (fatal).
+    **Cause:** [Object::Configure](https://metacpan.org/pod/Object%3A%3AConfigure) did not return a hash, so the restrictions
+    which were asked for cannot be known.
+    **Action:** Check the installation of [Object::Configure](https://metacpan.org/pod/Object%3A%3AConfigure).
 
 - `CGI::ACL: <field> must be a string, an array or a hash reference`
 
@@ -423,6 +432,8 @@ all countries are denied unless they also appear in the allow list set by
 
     A scalar ISO code, the wildcard `'*'`, or an array reference of ISO codes.
     An empty array reference does nothing, and `undef` elements are skipped.
+A string may list several codes, separated by commas or spaces, as in
+`'CN,RU'`.
 
 ### RETURNS
 
@@ -460,8 +471,10 @@ not restrict access.
 - `Usage: deny_country($country)`
 
     **Severity:** carp (warning).
-    **Cause:** Called with no argument, with a non-hash/non-array reference, or
-    without supplying the `country` key.
+    **Cause:** Called with no argument, with a non-hash/non-array reference,
+    without supplying the `country` key, or with a list holding something which
+    is not a country code, such as another reference.  The codes in the rest of
+    the list are still stored.
     **Action:** Pass a scalar ISO code or arrayref:
     `deny_country('BR')` or `deny_country(country => ['BR','CN'])`.
 
@@ -489,6 +502,8 @@ deny, this method has no observable effect on access decisions.
 
     A scalar ISO code or an array reference of ISO codes.
     An empty array reference does nothing, and `undef` elements are skipped.
+A string may list several codes, separated by commas or spaces, as in
+`'CN,RU'`.
 
 ### RETURNS
 
@@ -526,8 +541,10 @@ consulted.
 - `Usage: allow_country($country)`
 
     **Severity:** carp (warning).
-    **Cause:** Called with no argument, with a non-hash/non-array reference, or
-    without supplying the `country` key.
+    **Cause:** Called with no argument, with a non-hash/non-array reference,
+    without supplying the `country` key, or with a list holding something which
+    is not a country code, such as another reference.  The codes in the rest of
+    the list are still stored.
     **Action:** Pass a scalar ISO code or arrayref:
     `allow_country('US')` or `allow_country(country => ['GB','US'])`.
 
@@ -579,6 +596,8 @@ be denied by other rules).
 DNS lookups are performed synchronously, using [Net::DNS](https://metacpan.org/pod/Net%3A%3ADNS).  They give up
 after `dns_timeout` seconds (default 2), and the client is then treated as a
 non-cloud host.  That answer is not cached, so the next call tries again.
+The same applies if no reply can be obtained at all, for example when the
+network is down or the process has run out of file descriptors.
 
 ### API SPECIFICATION
 
@@ -714,8 +733,8 @@ any restriction is configured; call `allow_ip('127.0.0.1')` explicitly.
 `1` if access is denied, `0` if access is allowed.
 
 When country restrictions are active, a client whose country cannot be found
-is denied.  That includes a `country()` method which returns a false value,
-dies or does not exist.
+is denied.  That includes a `country()` method which returns a false value or
+a reference, dies or does not exist.
 
 ### SIDE EFFECTS
 

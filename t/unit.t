@@ -86,7 +86,7 @@ Readonly my %MESSAGE => (
 
 my %ledger = map { $_ => 1 } (
 	'msg new: plain function', 'msg new: bad arguments',
-	'msg new: bad list',
+	'msg new: bad list', 'msg new: no settings',
 	'msg allow_ip: usage', 'msg allow_ip: invalid',
 	'msg deny_country: usage', 'msg allow_country: usage',
 	'msg all_denied: usage', 'msg all_denied: not blessed',
@@ -343,6 +343,13 @@ subtest 'new(): each list may be a string or an array' => sub {
 	covered('msg new: bad list');
 };
 
+subtest 'new(): croaks if Object::Configure returns no settings' => sub {
+	my $guard = mock_scoped 'Object::Configure::configure' => sub { return };
+	throws_ok { CGI::ACL->new() }
+		qr/\ACGI::ACL: Object::Configure returned no settings/, 'no unrestricted object';
+	covered('msg new: no settings');
+};
+
 subtest 'new(): a missing config_file is fatal' => sub {
 	my $missing = File::Spec->catfile(tempdir(CLEANUP => 1), 'nonexistent.conf');
 	local $! = ENOENT;
@@ -455,6 +462,22 @@ subtest 'deny_country("*"): every country is denied' => sub {
 	my $acl = CGI::ACL->new()->deny_country(q{*});
 
 	is(denied_at($acl, $config{safe_ip}, lingua => lingua($_)), 1, "$_ denied") for ('gb', 'us');
+};
+
+# A string may list several codes, so that 'CN,RU' does not silently match nobody
+subtest 'deny_country() and allow_country(): a string may list several codes' => sub {
+	for my $list ('CN,RU', 'cn ru', ' CN , RU, ', ['CN,RU']) {
+		my $label = ref($list) ? "[ '@{$list}' ]" : "'$list'";
+		my $deny = CGI::ACL->new()->deny_country($list);
+		my $allow = CGI::ACL->new()->deny_all_countries()->allow_country($list);
+
+		for my $country (qw(CN RU)) {
+			is(denied_at($deny, $config{safe_ip}, lingua => lingua($country)), 1, "deny $label: $country");
+			is(denied_at($allow, $config{safe_ip}, lingua => lingua($country)), 0, "allow $label: $country");
+		}
+		is(denied_at($deny, $config{safe_ip}, lingua => lingua('GB')), 0, "deny $label: others pass");
+		is(denied_at($allow, $config{safe_ip}, lingua => lingua('GB')), 1, "allow $label: others do not");
+	}
 };
 
 subtest 'allow_country(): has no effect on its own' => sub {

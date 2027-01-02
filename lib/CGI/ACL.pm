@@ -21,6 +21,7 @@ use Params::Get;
 use Readonly;
 use Regexp::Common qw(net);
 use Scalar::Util qw(blessed);
+use overload ();
 use Socket qw(AF_INET SOCK_STREAM inet_aton inet_ntoa);
 use Sub::Protected;
 
@@ -30,6 +31,7 @@ use Sub::Protected;
 # waiting for the cloud check.  Cloud providers' name servers answer quickly, so
 # an address which takes longer than this is very unlikely to be one of theirs.
 Readonly my $DNS_TIMEOUT  => 2;
+Readonly my $MAX_DNS_TIMEOUT => 3600;
 
 # Seconds to cache a cloud-lookup result per IP in the per-object cache.
 # Matches a typical short DNS TTL; balances freshness against resolver load.
@@ -312,8 +314,9 @@ allow an attacker with environment-variable access to pre-seed the DNS
 result cache and bypass C<deny_cloud()> for specific IP addresses.
 
 C<dns_timeout> is the number of whole seconds that the cloud check waits for
-the DNS before treating the client as a non-cloud host.  The default is 2.
-A timeout is not cached, so the next call for that client looks it up again.
+the DNS before treating the client as a non-cloud host.  It may be from 1 to
+3600; the default, also used for any other value, is 2.
+A timeout or other DNS failure is not cached, so the next call for that client looks it up again.
 
 Constructor arguments may also be supplied via environment variables of the
 form C<CGI__ACL__E<lt>fieldE<gt>> or via a config file; see L<Object::Configure>
@@ -380,6 +383,13 @@ B<Cause:> C<CGI::ACL::new(...)> was called as a plain function instead of
 as a class method.
 B<Action:> Change the call to C<< CGI::ACL->new(...) >>.
 
+=item C<< CGI::ACL: Object::Configure returned no settings >>
+
+B<Severity:> croak (fatal).
+B<Cause:> L<Object::Configure> did not return a hash, so the restrictions
+which were asked for cannot be known.
+B<Action:> Check the installation of L<Object::Configure>.
+
 =item C<< CGI::ACL: <field> must be a string, an array or a hash reference >>
 
 B<Severity:> croak (fatal).
@@ -438,6 +448,9 @@ sub new {
 	# private/cache keys that may have arrived via CGI__ACL__* env vars or a
 	# config file.  Private state must be derived at runtime, not supplied externally.
 	my $cfg = Object::Configure::configure($class, $params);
+	# Without this, keys %{$cfg} would turn undef into an unrestricted object
+	Carp::croak(__PACKAGE__, ': Object::Configure returned no settings')
+		if(ref($cfg) ne 'HASH');
 	delete $cfg->{$_} for grep { /\A_/xms } keys %{$cfg};
 	return _normalise(bless $cfg, $class);
 }
@@ -471,8 +484,10 @@ sub _normalise {
 			# An address list was asked for, so even an empty one denies
 			$self->{$key} = {};
 			$self->allow_ip($_) for @values;
-		} elsif(@values) {
-			_set_countries($self->{$key} = {}, \@values);
+		} else {
+			my $setter = ($key eq 'deny_countries') ? 'deny_country' : 'allow_country';
+			my @codes = _country_codes($setter, @values);
+			_set_countries($self->{$key} = {}, \@codes) if(@codes);
 		}
 	}
 	return $self;
@@ -603,10 +618,7 @@ sub allow_ip {
 	# and eliminates the O(n) eval overhead per cidradd on bad entries.
 	my ($base, $prefix) = $ip =~ m{\A([^/]+)(?:/(.*))?\z}s;
 	unless(
-		defined($base) && (
-			$base =~ /\A$RE{net}{IPv4}\z/o ||
-			$base =~ /\A$RE{net}{IPv6}\z/o
-		) && (
+		defined($base) && _is_ip($base) && (
 			!defined($prefix) ||
 			(($prefix =~ /\A[0-9]{1,3}\z/) && ($prefix <= (($base =~ /:/) ? 128 : 32)))
 		)
@@ -656,6 +668,8 @@ C<allow_country()>.
 
 A scalar ISO code, the wildcard C<'*'>, or an array reference of ISO codes.
 An empty array reference does nothing, and C<undef> elements are skipped.
+A string may list several codes, separated by commas or spaces, as in
+C<'CN,RU'>.
 
 =back
 
@@ -697,8 +711,10 @@ not restrict access.
 =item C<Usage: deny_country($country)>
 
 B<Severity:> carp (warning).
-B<Cause:> Called with no argument, with a non-hash/non-array reference, or
-without supplying the C<country> key.
+B<Cause:> Called with no argument, with a non-hash/non-array reference,
+without supplying the C<country> key, or with a list holding something which
+is not a country code, such as another reference.  The codes in the rest of
+the list are still stored.
 B<Action:> Pass a scalar ISO code or arrayref:
 C<deny_country('BR')> or C<deny_country(country =E<gt> ['BR','CN'])>.
 
@@ -726,10 +742,11 @@ sub deny_country {
 	}
 
 	# Guard 3: an empty arrayref is a no-op — do not create deny_countries = {}
-	return $self if ref($c) eq 'ARRAY' && !@{$c};
+	# An empty list, or one with nothing usable in it, changes nothing
+	my @codes = _country_codes('deny_country', ref($c) eq 'ARRAY' ? @{$c} : $c);
+	return $self unless(@codes);
 
-	# Happy path: store the country code(s) in the deny set
-	_set_countries($self->{deny_countries} //= {}, $c);
+	_set_countries($self->{deny_countries} //= {}, \@codes);
 	return $self;
 }
 
@@ -761,6 +778,8 @@ deny, this method has no observable effect on access decisions.
 
 A scalar ISO code or an array reference of ISO codes.
 An empty array reference does nothing, and C<undef> elements are skipped.
+A string may list several codes, separated by commas or spaces, as in
+C<'CN,RU'>.
 
 =back
 
@@ -802,8 +821,10 @@ consulted.
 =item C<Usage: allow_country($country)>
 
 B<Severity:> carp (warning).
-B<Cause:> Called with no argument, with a non-hash/non-array reference, or
-without supplying the C<country> key.
+B<Cause:> Called with no argument, with a non-hash/non-array reference,
+without supplying the C<country> key, or with a list holding something which
+is not a country code, such as another reference.  The codes in the rest of
+the list are still stored.
 B<Action:> Pass a scalar ISO code or arrayref:
 C<allow_country('US')> or C<allow_country(country =E<gt> ['GB','US'])>.
 
@@ -831,10 +852,11 @@ sub allow_country {
 	}
 
 	# Guard 3: an empty arrayref is a no-op — do not create allow_countries = {}
-	return $self if ref($c) eq 'ARRAY' && !@{$c};
+	# An empty list, or one with nothing usable in it, changes nothing
+	my @codes = _country_codes('allow_country', ref($c) eq 'ARRAY' ? @{$c} : $c);
+	return $self unless(@codes);
 
-	# Happy path: store the country code(s) in the permit set
-	_set_countries($self->{allow_countries} //= {}, $c);
+	_set_countries($self->{allow_countries} //= {}, \@codes);
 	return $self;
 }
 
@@ -888,6 +910,8 @@ be denied by other rules).
 DNS lookups are performed synchronously, using L<Net::DNS>.  They give up
 after C<dns_timeout> seconds (default 2), and the client is then treated as a
 non-cloud host.  That answer is not cached, so the next call tries again.
+The same applies if no reply can be obtained at all, for example when the
+network is down or the process has run out of file descriptors.
 
 =head3 API SPECIFICATION
 
@@ -1070,8 +1094,8 @@ are active; ignored otherwise.
 C<1> if access is denied, C<0> if access is allowed.
 
 When country restrictions are active, a client whose country cannot be found
-is denied.  That includes a C<country()> method which returns a false value,
-dies or does not exist.
+is denied.  That includes a C<country()> method which returns a false value or
+a reference, dies or does not exist.
 
 =head3 SIDE EFFECTS
 
@@ -1189,7 +1213,7 @@ sub all_denied {
 	# Reject addresses that are not syntactically valid IPv4 or IPv6.
 	# Use \A and \z (not ^ and $): \z is the absolute end-of-string anchor
 	# and never matches before a trailing \n as $ does in Perl.
-	return 1 unless $raw =~ /\A$RE{net}{IPv4}\z/o || $raw =~ /\A$RE{net}{IPv6}\z/o;
+	return 1 unless _is_ip($raw);
 
 	# Detaint: format is proved above; extract via a character-class capture.
 	# All IP/IPv6 chars are [0-9A-Fa-f:.]; the capture eliminates taint so that
@@ -1285,7 +1309,9 @@ sub all_denied {
 		# Wrap in eval: the object may not implement country().
 		my $country_val = eval { $lingua->country() };
 		if($@) { undef $@; return 1 }   # method missing or threw — deny
-		my $country = $country_val or return 1;   # undef/falsy => unknown country => deny
+		# undef, a false value or a stray reference => unknown country => deny
+		my $country = $country_val;
+		return 1 unless($country && _is_code($country));
 		$country = lc $country;
 
 		# Default-deny mode: deny_countries contains the wildcard sentinel.
@@ -1320,6 +1346,46 @@ sub all_denied {
 # Side effects: Modifies the caller-supplied hashref.
 #
 # Notes:      Keys are forced to lower case for case-insensitive comparison.
+# _is_code / _country_codes / _is_ip
+#
+# _is_code:       true for a plain string, or an object which stringifies.
+# _country_codes: returns the usable country codes among @values.  A string
+#                 may list several, separated by commas or spaces; one with
+#                 nothing but separators is kept as it is.  undef is
+#                 skipped quietly; a reference would be stored as "ARRAY(0x...)"
+#                 and match nobody, so it is reported.
+# _is_ip:         true for a syntactically valid IPv4 or IPv6 address,
+#                 including the IPv4-mapped form ::ffff:192.0.2.1, which
+#                 Regexp::Common does not recognise.
+sub _is_code {
+	my $value = shift;
+
+	return !ref($value) || (blessed($value) && overload::Method($value, q{""}));
+}
+
+sub _country_codes {
+	my ($setter, @values) = @_;
+
+	my @defined = grep { defined } @values;
+	my @codes = grep { _is_code($_) } @defined;
+
+	Carp::carp("Usage: $setter(\$country)") if(@codes != @defined);
+
+	return map {
+		my @parts = grep { length } split(/[\s,]+/, $_);
+		@parts ? @parts : $_
+	} @codes;
+}
+
+sub _is_ip {
+	my $address = shift;
+
+	return 1 if($address =~ /\A$RE{net}{IPv4}\z/o || $address =~ /\A$RE{net}{IPv6}\z/o);
+
+	return ($address =~ /\A[0-9A-Fa-f:]*:[0-9]{1,3}(?:\.[0-9]{1,3}){3}\z/) &&
+		defined(Socket::inet_pton(Socket::AF_INET6, $address));
+}
+
 sub _set_countries :Protected {
 	my ($hashref, $value) = @_;
 
@@ -1398,7 +1464,9 @@ sub _verified_rdns :Protected {
 	my ($ip, $timeout) = @_;
 
 	# alarm() takes whole seconds, and 0 would switch it off
-	$timeout = $DNS_TIMEOUT unless(defined($timeout) && ($timeout =~ /\A[1-9][0-9]*\z/));
+	# A huge value would overflow alarm() and cancel the caller's own timer
+	$timeout = $DNS_TIMEOUT
+		unless(defined($timeout) && ($timeout =~ /\A[1-9][0-9]*\z/) && ($timeout <= $MAX_DNS_TIMEOUT));
 
 	# A DNS timeout die is internal control flow, caught by all_denied().
 	# Hide it from any caller-installed __DIE__ hook (CGI::Carp,
@@ -1447,7 +1515,7 @@ sub _verified_rdns :Protected {
 		my $err = $@;
 		undef $@;
 		# A timeout is not an answer: pass it on, so that it isn't cached
-		die $err if($err =~ /\ADNS timeout:/);
+		die $err if($err =~ /\ADNS (?:timeout|failure):/);
 		return if($err || !$hostname);
 	} else {
 		# Windows: no alarm support; perform lookups synchronously
@@ -1469,9 +1537,9 @@ sub _verified_rdns :Protected {
 #             $type    - the record type, e.g. 'PTR'.
 #             $timeout - the number of seconds to wait for an answer.
 #
-# Exit:       Returns the matching records, or an empty list if there is no
-#             answer, including when Net::DNS itself fails.  Dies with
-#             "DNS timeout: ..." if no answer arrives in time.
+# Exit:       Returns the matching records, or an empty list if there are
+#             none.  Dies with "DNS timeout: ..." if no answer arrives in time,
+#             or "DNS failure: ..." if Net::DNS fails or gets no reply.
 #
 # Side effects: Reads the system's resolver configuration and performs a DNS
 #               lookup.
@@ -1488,15 +1556,20 @@ sub _query {
 		);
 		$reply = $resolver->send($name, $type);
 	};
-	# The alarm which bounds the caller must not be swallowed here
-	die $@ if($@ =~ /\ADNS timeout:/);
+	my $error = $@;
 	undef $@;
+	# The alarm which bounds the caller must not be swallowed here
+	die $error if($error =~ /\ADNS timeout:/);
 
-	# Net::DNS may give up before the caller's alarm does
-	die "DNS timeout: $name\n"
-		if(!$reply && $resolver && ($resolver->errorstring() =~ /timed out/));
+	# No reply at all says nothing about the client, so it must not be cached.
+	# Net::DNS may also give up before the caller's alarm does
+	if($error || !$reply) {
+		die "DNS timeout: $name\n"
+			if(!$error && (($resolver->errorstring() // '') =~ /timed out/));
+		die "DNS failure: $name\n";
+	}
 
-	return $reply ? (grep { $_->type() eq $type } $reply->answer()) : ();
+	return grep { $_->type() eq $type } $reply->answer();
 }
 
 # _reverse_lookup

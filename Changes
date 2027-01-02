@@ -24,6 +24,17 @@ Revision history for CGI-ACL
 	- all_denied() died if allowed_ips, deny_countries or allow_countries was
 	  a string or an array, as set by an environment variable, a config
 	  file or new()
+	- deny_country('CN,RU') and allow_country('GB US') stored the string as one
+	  code, so it matched nobody; it is now split, as new() does
+	- A reference in a list of countries was stored as rubbish, so the country
+	  was silently not denied; it is now reported
+	- all_denied() allowed a client for whom country() returned a reference
+	- IPv4-mapped IPv6 addresses (::ffff:192.0.2.1) were rejected as invalid
+	- A very large dns_timeout cancelled the caller's alarm()
+	- A DNS lookup which got no reply was cached, letting a cloud host in for
+	  five minutes
+	- new() returned an unrestricted object if Object::Configure returned
+	  nothing
 	- A DNS timeout is no longer cached as "not a cloud host", which let a
 	  client past deny_cloud() for the next five minutes
 	- Localise $SIG{__DIE__} to 'DEFAULT' around the DNS lookup in

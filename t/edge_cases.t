@@ -16,6 +16,18 @@ use Test::Mockingbird;
 use Test::Returns;
 use Test::Warn;
 use Readonly;
+use File::Spec;
+use File::Temp qw(tempdir);
+use Test::Mockingbird::TimeTravel qw(freeze_time advance_time);
+
+# Route the module's time() through TimeTravel (real time unless frozen), and
+# keep the tester's own configuration files out of the way.  Both must happen
+# before CGI::ACL is compiled
+BEGIN {
+	*CORE::GLOBAL::time = sub () { Test::Mockingbird::TimeTravel::now() };
+	$ENV{'HOME'} = File::Temp::tempdir(CLEANUP => 1);
+	delete @ENV{ 'XDG_CONFIG_HOME', grep { /\ACGI__ACL__/ } keys %ENV };
+}
 
 BEGIN {
 	use_ok('CGI::ACL') or BAIL_OUT('CGI::ACL failed to load');
@@ -905,7 +917,8 @@ subtest "deny_country(): injection strings stored as literal lowercase keys (no 
 	# engine — injection strings are inert literal strings.  This test verifies:
 	# (a) no crash, (b) the string is stored (lowercased), (c) all_denied
 	# respects it only when lingua returns the exact same string.
-	my $injection = "'; DROP TABLE countries; --";
+	# No spaces or commas, which would split it into several codes
+	my $injection = "';DROP_TABLE_countries;--";
 	my $acl = CGI::ACL->new()->deny_country($injection);
 
 	ok(defined($acl->{deny_countries}), 'deny_countries was initialised');
@@ -978,6 +991,475 @@ subtest 'new(): typeglob value in constructor parameter — no crash, object sti
 	$acl->allow_ip($config{VALID_IP});
 	is(denied_at($acl, $config{VALID_IP}),  0, 'IP allow still works after typeglob constructor');
 	is(denied_at($acl, $config{VALID_IP2}), 1, 'IP deny still works after typeglob constructor');
+};
+
+# =============================================================================
+# Further hostile inputs and failure states
+# =============================================================================
+
+my $have_permissions = eval { require Test::Permissions; 1 };
+
+Readonly my %hostile => (
+	deadline     => 5,		# seconds allowed for anything which must be fast
+	big          => 100 * 1024 * 1024,
+	many         => 1_000_000,
+	repeats      => 100_000,
+	depth        => 10_000,
+	cache_ttl    => 300,	# documented lifetime of a DNS verdict
+	long_alarm   => 100,
+	absurd       => '9' x 30,
+	cloud_name   => 'ec2-1-2-3-4.compute-1.amazonaws.com',
+	public_ip    => '203.0.113.5',
+	public_ip_2  => '198.51.100.1',
+	mapped       => '::ffff:203.0.113.5',
+	mapped_cidr  => '::ffff:192.0.2.0/120',
+	mapped_in    => '::ffff:192.0.2.9',
+	mapped_out   => '::ffff:198.51.100.9',
+);
+
+{
+	# The documented alternative to CGI::Lingua
+	package Edge::Lingua;
+	sub new     { my ($class, $cc) = @_; return bless { cc => $cc }, $class }
+	sub country { return $_[0]->{'cc'} }
+
+	package Edge::Code;
+	use overload '""' => sub { return ${ $_[0] } }, fallback => 1;
+
+	# A DNS reply and record whose contents the test chooses
+	package Edge::Reply;
+	sub answer { my $self = shift; die $self->{'die'} if($self->{'die'}); return @{ $self->{'records'} } }
+
+	package Edge::Record;
+	sub type     { return $_[0]->{'type'} }
+	sub ptrdname { return $_[0]->{'value'} }
+	sub address  { return $_[0]->{'value'} }
+
+	package Edge::Resolver;
+	sub send        { my $self = shift; return $self->{'send'}->(@_) }
+	sub errorstring { return $_[0]->{'error'} }
+}
+
+# Fake the only network this module uses.  $answer is called with the name and
+# record type; returns a guard and a reference to the number of questions asked
+sub fake_dns {
+	my ($answer, $error) = @_;
+
+	my $asked = 0;
+	my $guard = mock_scoped 'Net::DNS::Resolver::new' => sub {
+		return bless {
+			error => $error // '',
+			send  => sub { $asked++; return $answer->(@_) },
+		}, 'Edge::Resolver';
+	};
+	return ($guard, \$asked);
+}
+
+sub reply_with {
+	my ($type, @values) = @_;
+
+	return bless { records => [ map { bless { type => $type, value => $_ }, 'Edge::Record' } @values ] },
+		'Edge::Reply';
+}
+
+# A DNS in which every client is a confirmed cloud host
+sub cloud_answers {
+	my ($name, $type) = @_;
+
+	return reply_with($type, ($type eq 'PTR') ? $hostile{cloud_name} : $hostile{public_ip});
+}
+
+sub quietly {
+	my ($code) = @_;
+
+	my @warnings;
+	local $SIG{__WARN__} = sub { push @warnings, @_ };
+	my $result = $code->();
+	diag(@warnings) if($ENV{TEST_VERBOSE});
+	return ($result, \@warnings);
+}
+
+# Fail, rather than hang, if $code does not finish
+sub within_deadline {
+	my ($code, $name) = @_;
+
+	my $finished = eval {
+		local $SIG{ALRM} = sub { die "too slow\n" };
+		alarm($hostile{deadline});
+		$code->();
+		alarm(0);
+		1;
+	};
+	my $error = $@;
+	alarm(0);
+	return ok($finished, $name) || diag($error);
+}
+
+# -----------------------------------------------------------------------------
+# Country lists holding things which are not country codes
+#   nested array, scalar reference, code reference, hash, unblessed rubbish,
+#   a mixture of good and bad, an object which stringifies
+# A bad entry must be reported, never stored where it silently denies nobody
+# -----------------------------------------------------------------------------
+subtest 'country setters: references are refused loudly' => sub {
+	my %bad = (
+		'nested array' => [ [ 'CN' ] ],
+		'scalar ref'   => [ \'CN' ],
+		'code ref'     => [ sub {} ],
+		'hash ref'     => [ { country => 'CN' } ],
+	);
+	for my $setter (qw(deny_country allow_country)) {
+		for my $label (sort keys %bad) {
+			my $acl = CGI::ACL->new();
+			warning_like { $acl->$setter(country => $bad{$label}) }
+				qr/\AUsage: $setter\(\$country\)/, "$setter: $label carps";
+			my $list = $setter eq 'deny_country' ? 'deny_countries' : 'allow_countries';
+			ok(!exists($acl->{$list}), "$setter: $label stores nothing");
+		}
+		my $acl = CGI::ACL->new();
+		warning_like { $acl->$setter(country => \'CN') } qr/\AUsage: $setter/, "$setter: bare scalar ref";
+	}
+};
+
+subtest 'country setters: good entries survive bad neighbours' => sub {
+	my $acl = CGI::ACL->new();
+	my (undef, $warnings) = quietly(sub { $acl->deny_country(country => [ 'CN', [ 'RU' ], 'BR' ]) });
+	is(scalar @{$warnings}, 1, 'one warning');
+	is_deeply([ sort keys %{ $acl->{deny_countries} } ], [ 'br', 'cn' ], 'the codes are kept');
+
+	my $code = 'FR';
+	$acl->deny_country(country => [ bless(\$code, 'Edge::Code') ]);
+	ok($acl->{deny_countries}{'fr'}, 'an object which stringifies is a code');
+};
+
+subtest 'new(): a nested country list is reported' => sub {
+	my ($acl, $warnings) = quietly(sub { CGI::ACL->new(deny_countries => [ [ 'cn' ] ]) });
+	like($warnings->[0], qr/\AUsage: deny_country/, 'reported');
+	ok(!grep({ /ARRAY/i } keys %{ $acl->{deny_countries} || {} }), 'no rubbish stored');
+};
+
+# -----------------------------------------------------------------------------
+# country() returning the wrong kind of thing
+#   array, hash, code and scalar references from a broken upstream service
+# The client's country is then unknown, so access is denied
+# -----------------------------------------------------------------------------
+subtest 'all_denied(): a reference is not a country' => sub {
+	my $acl = CGI::ACL->new()->deny_country('cn');
+	for my $value ([ 'cn' ], { cc => 'cn' }, \'cn', sub {}) {
+		is(denied_at($acl, $hostile{public_ip}, lingua => Edge::Lingua->new($value)), 1,
+			ref($value) . ' reference is denied');
+	}
+	is(denied_at($acl, $hostile{public_ip}, lingua => Edge::Lingua->new('gb')), 0, 'a code still works');
+};
+
+# -----------------------------------------------------------------------------
+# IPv4-mapped IPv6 addresses
+#   valid IPv6 written with a dotted quad, which dual-stack servers report
+# -----------------------------------------------------------------------------
+subtest 'IPv4-mapped IPv6 addresses are valid addresses' => sub {
+	my $exact = CGI::ACL->new();
+	warnings_are { $exact->allow_ip($hostile{mapped}) } [], 'accepted by allow_ip';
+	is(denied_at($exact, $hostile{mapped}), 0, 'and matched');
+	is(denied_at($exact, $hostile{mapped_out}), 1, 'others are not');
+
+	my $block = CGI::ACL->new()->allow_ip($hostile{mapped_cidr});
+	is(denied_at($block, $hostile{mapped_in}), 0, 'inside a mapped block');
+	is(denied_at($block, $hostile{mapped_out}), 1, 'outside it');
+
+	for my $rubbish ('::ffff:999.1.1.1', '::ffff:1.2.3', 'zz::ffff:1.2.3.4', '::ffff:1.2.3.4/129') {
+		my $acl = CGI::ACL->new();
+		warning_like { $acl->allow_ip($rubbish) } qr/is not a valid IP address/, "$rubbish refused";
+		is(denied_at($acl, $rubbish), 1, "$rubbish denied as a client");
+	}
+};
+
+# -----------------------------------------------------------------------------
+# Extreme dns_timeout values
+#   0, negative, fraction, text, reference, thirty digits
+# The caller's own pending alarm must survive
+# -----------------------------------------------------------------------------
+subtest 'dns_timeout: extreme values neither warn nor cancel the caller alarm' => sub {
+	my ($guard) = fake_dns(\&cloud_answers);
+	for my $timeout (0, -1, 1.5, 'abc', '', [], $hostile{absurd}) {
+		alarm($hostile{long_alarm});
+		my ($result, $warnings) = quietly(sub {
+			denied_at(CGI::ACL->new(dns_timeout => $timeout)->deny_cloud(), $hostile{public_ip});
+		});
+		my $left = alarm(0);
+		my $label = ref($timeout) || "'$timeout'";
+		is($result, 1, "$label: the lookup still happens");
+		is_deeply($warnings, [], "$label: no warnings");
+		cmp_ok($left, '>', 0, "$label: alarm still pending");
+	}
+};
+
+# -----------------------------------------------------------------------------
+# The resolver itself failing
+#   no file descriptors (EMFILE, ENFILE), network unreachable (send returns
+#   undef), reply object which dies
+# The request is allowed (documented) but the failure must not be remembered
+# -----------------------------------------------------------------------------
+subtest 'deny_cloud: a local resolver failure is not cached' => sub {
+	my %failures = (
+		'EMFILE' => sub { die "socket: Too many open files\n" },
+		'ENFILE' => sub { die "socket: Too many open files in system\n" },
+		'no reply' => sub { return },
+	);
+	for my $label (sort keys %failures) {
+		my $acl = CGI::ACL->new()->deny_cloud();
+		{
+			my ($guard) = fake_dns($failures{$label}, 'Network is unreachable');
+			local $@ = '';
+			my ($result, $warnings) = quietly(sub { denied_at($acl, $hostile{public_ip}) });
+			is($result, 0, "$label: treated as not cloud");
+			is_deeply($warnings, [], "$label: no warnings");
+			ok(!$@, "$label: no error left behind");
+		}
+		my ($guard) = fake_dns(\&cloud_answers);
+		is(denied_at($acl, $hostile{public_ip}), 1, "$label: blocked once the resolver recovers");
+	}
+};
+
+subtest 'deny_cloud: a resolver which cannot be created is not cached' => sub {
+	my $acl = CGI::ACL->new()->deny_cloud()->allow_ip($hostile{public_ip_2});
+	{
+		my $guard = mock_scoped 'Net::DNS::Resolver::new' => sub { die "Too many open files\n" };
+		is(denied_at($acl, $hostile{public_ip}), 1, 'the address list still applies');
+		is(denied_at($acl, $hostile{public_ip_2}), 0, 'for both answers');
+	}
+	my ($guard) = fake_dns(\&cloud_answers);
+	is(denied_at($acl, $hostile{public_ip}), 1, 'and the cloud check recovers');
+	is($acl->{_cloud_cache}{ $hostile{public_ip} }{result}, 1, 'with a real verdict');
+};
+
+# -----------------------------------------------------------------------------
+# Malformed DNS data
+#   empty, zero, undef, over-long and NUL-laden names; forward records which
+#   are not addresses; a reply which dies part way
+# -----------------------------------------------------------------------------
+subtest 'deny_cloud: rubbish from the name server is survived' => sub {
+	my %ptr = (
+		'no records' => reply_with('PTR'),
+		'empty name' => reply_with('PTR', ''),
+		'zero name'  => reply_with('PTR', '0'),
+		'undef name' => reply_with('PTR', undef),
+		'long name'  => reply_with('PTR', ('a.' x $hostile{repeats}) . 'compute-1.amazonaws.com'),
+		'NUL name'   => reply_with('PTR', "ec2\0.compute-1.amazonaws.com.evil"),
+		'dies'       => bless({ die => "unexpected end of packet\n" }, 'Edge::Reply'),
+	);
+	for my $label (sort keys %ptr) {
+		my ($guard) = fake_dns(sub {
+			my (undef, $type) = @_;
+			return $type eq 'PTR' ? $ptr{$label} : reply_with($type, 'not-an-address');
+		});
+		my $result;
+		within_deadline(sub {
+			($result) = quietly(sub { denied_at(CGI::ACL->new()->deny_cloud(), $hostile{public_ip}) });
+		}, "$label: finishes");
+		is($result, 0, "$label: not believed");
+	}
+};
+
+# -----------------------------------------------------------------------------
+# Stale data
+#   a verdict older than its lifetime, and one which is not yet
+# -----------------------------------------------------------------------------
+subtest 'deny_cloud: verdicts expire exactly when documented' => sub {
+	my ($guard, $asked) = fake_dns(\&cloud_answers);
+	freeze_time('2027-01-01T00:00:00Z');
+	my $acl = CGI::ACL->new()->deny_cloud();
+
+	denied_at($acl, $hostile{public_ip});
+	my $first = ${$asked};
+	advance_time($hostile{cache_ttl} - 1 => 'seconds');
+	denied_at($acl, $hostile{public_ip});
+	is(${$asked}, $first, 'still cached one second before');
+
+	advance_time(1 => 'seconds');
+	denied_at($acl, $hostile{public_ip});
+	cmp_ok(${$asked}, '>', $first, 'looked up again on expiry');
+	Test::Mockingbird::TimeTravel::restore_all();
+};
+
+# -----------------------------------------------------------------------------
+# Object::Configure misbehaving
+#   returns undef, 0, "" or a list; dies with a malformed-JSON or server error
+# An object with no restrictions must never come out of a failure
+# -----------------------------------------------------------------------------
+subtest 'new(): unusable settings from Object::Configure are fatal' => sub {
+	for my $value (undef, 0, '', [], 'junk') {
+		my $guard = mock_scoped 'Object::Configure::configure' => sub { return $value };
+		throws_ok { CGI::ACL->new(allowed_ips => [ $hostile{public_ip} ]) }
+			qr/\ACGI::ACL: Object::Configure returned no settings/,
+			defined($value) ? "'$value' refused" : 'undef refused';
+	}
+};
+
+subtest 'new(): errors from Object::Configure reach the caller' => sub {
+	for my $error ("malformed JSON string\n", "500 Internal Server Error\n", "Too many open files\n") {
+		my $guard = mock_scoped 'Object::Configure::configure' => sub { die $error };
+		throws_ok { CGI::ACL->new() } qr/\A\Q$error\E\z/, "propagated: $error";
+	}
+	throws_ok { CGI::ACL->new('junk') } qr/Usage:/, 'a lone argument croaks';
+	throws_ok { CGI::ACL->new(allowed_ips => \*STDIN) }
+		qr/\ACGI::ACL: allowed_ips must be a string, an array or a hash reference/, 'typeglob reference';
+};
+
+# -----------------------------------------------------------------------------
+# Byte-level rubbish and conflicting arguments
+#   invalid UTF-8, NUL bytes, shell metacharacters, duplicate keys
+# -----------------------------------------------------------------------------
+subtest 'invalid UTF-8 and binary input are refused without dying' => sub {
+	my $acl = CGI::ACL->new()->allow_ip($hostile{public_ip});
+	for my $raw ("\xff\xfe\xfd", "\xc3\x28", "$hostile{public_ip}\xff", "\0" x 16) {
+		is(denied_at($acl, $raw), 1, 'denied as a client');
+		my (undef, $warnings) = quietly(sub { $acl->allow_ip($raw) });
+		like($warnings->[0], qr/\Aallow_ip: /, 'refused by allow_ip');
+		lives_ok { $acl->deny_country($raw) } 'a country of rubbish does not die';
+	}
+	is(scalar keys %{ $acl->{allowed_ips} }, 1, 'nothing extra was stored');
+};
+
+subtest 'duplicate and conflicting arguments' => sub {
+	is(CGI::ACL->new(deny_cloud => 1, deny_cloud => 0)->{deny_cloud}, 0, 'last key wins');
+
+	my $acl = CGI::ACL->new()->deny_country('gb')->allow_country('gb');
+	is(denied_at($acl, $hostile{public_ip}, lingua => Edge::Lingua->new('gb')), 1,
+		'in both lists: denied');
+	$acl->deny_all_countries();
+	is(denied_at($acl, $hostile{public_ip}, lingua => Edge::Lingua->new('gb')), 0,
+		'with the wildcard the permit list decides');
+};
+
+subtest 'setters and all_denied() in list context' => sub {
+	my $acl = CGI::ACL->new();
+	for my $call ([ allow_ip => $hostile{public_ip} ], [ deny_country => 'cn' ],
+		[ allow_country => 'gb' ], [ 'deny_cloud' ], [ 'deny_all_countries' ]) {
+		my ($method, @args) = @{$call};
+		my @result = $acl->$method(@args);
+		is(scalar @result, 1, "$method returns one thing");
+		is($result[0], $acl, 'the object');
+	}
+	my @verdict = CGI::ACL->new()->all_denied();
+	returns_ok($verdict[0], { type => 'integer', min => 0, max => 1 }, 'all_denied is 0 or 1');
+};
+
+# -----------------------------------------------------------------------------
+# Long repetitive input to every regular expression
+# -----------------------------------------------------------------------------
+subtest 'regular expressions cope with long repetitive input' => sub {
+	my @inputs = (
+		'1.' x $hostile{repeats}, '1:' x $hostile{repeats}, ':' x $hostile{repeats},
+		'::ffff:' . ('1.' x $hostile{repeats}), '10.0.0.0/' . ('1' x $hostile{repeats}),
+		'/' x $hostile{repeats},
+	);
+	within_deadline(sub {
+		for my $input (@inputs) {
+			quietly(sub { CGI::ACL->new()->allow_ip($input) });
+			denied_at(CGI::ACL->new()->allow_ip($hostile{public_ip}), $input);
+		}
+		CGI::ACL->new(deny_countries => (', ' x $hostile{repeats}) . 'cn');
+	}, 'all finish in time');
+};
+
+# -----------------------------------------------------------------------------
+# Hostile filesystem objects given as config_file
+#   missing, dangling symlink, directory, /dev/null, /dev/urandom, empty and
+#   blank files, unreadable files, names with spaces, newlines, metacharacters
+# -----------------------------------------------------------------------------
+subtest 'config_file: missing files and dangling links are fatal' => sub {
+	my $dir = tempdir(CLEANUP => 1);
+	my $absent = File::Spec->catfile($dir, 'absent.yml');
+	throws_ok { CGI::ACL->new(config_file => $absent) } qr/absent\.yml/, 'missing';
+
+	SKIP: {
+		my $link = File::Spec->catfile($dir, 'dangling.yml');
+		skip('no symbolic links', 1) unless(eval { symlink($absent, $link) });
+		throws_ok { CGI::ACL->new(config_file => $link) } qr/dangling\.yml/, 'dangling link';
+	}
+	throws_ok { CGI::ACL->new(config_file => "$dir/../etc/passwd") } qr/path traversal/, 'traversal';
+};
+
+# Such a file supplies no settings.  The requirement is that it neither hangs
+# nor discards the restrictions given by the program
+subtest 'config_file: odd file types keep the caller restrictions' => sub {
+	my $dir = tempdir(CLEANUP => 1);
+	my @paths = ($dir);
+	push @paths, grep { -e } '/dev/null', '/dev/urandom';
+	for my $content ([ 'empty.yml', '' ], [ 'blank.yml', "  \n\n" ]) {
+		my $path = File::Spec->catfile($dir, $content->[0]);
+		open(my $fh, '>', $path) or die "$path: $!";
+		print {$fh} $content->[1];
+		close($fh) or die "$path: $!";
+		push @paths, $path;
+	}
+
+	for my $path (@paths) {
+		within_deadline(sub {
+			my ($acl) = quietly(sub {
+				eval { CGI::ACL->new(config_file => $path, allowed_ips => [ $hostile{public_ip} ]) };
+			});
+			die "restriction lost\n" if($acl && !denied_at($acl, $hostile{public_ip_2}));
+		}, "$path: refused, or still restricted");
+	}
+};
+
+subtest 'config_file: awkward names are just names' => sub {
+	plan skip_all => 'Windows does not allow these names' if($^O eq 'MSWin32');
+
+	my $dir = tempdir(CLEANUP => 1);
+	for my $name ('with space.yml', "new\nline.yml", 'semi;colon$(id).yml', 'pipe|.yml') {
+		my $path = File::Spec->catfile($dir, $name);
+		open(my $fh, '>', $path) or die "$path: $!";
+		print {$fh} "---\nCGI__ACL:\n  allowed_ips: $hostile{public_ip}\n";
+		close($fh) or die "$path: $!";
+
+		my $acl = CGI::ACL->new(config_file => $path);
+		is(denied_at($acl, $hostile{public_ip_2}), 1, 'the file was read');
+		is(denied_at($acl, $hostile{public_ip}), 0, 'and obeyed');
+	}
+};
+
+subtest 'config_file: unreadable is fatal' => sub {
+	plan skip_all => 'Test::Permissions is not installed' unless($have_permissions);
+
+	my $dir = tempdir(CLEANUP => 1);
+	my $path = File::Spec->catfile($dir, 'secret.yml');
+	open(my $fh, '>', $path) or die "$path: $!";
+	print {$fh} "---\nCGI__ACL:\n  deny_cloud: 1\n";
+	close($fh) or die "$path: $!";
+
+	SKIP: {
+		skip(Test::Permissions::why_not('read', $dir), 1)
+			unless(Test::Permissions::can_revoke_read($dir));
+		Test::Permissions::with_revoked(read => $path, sub {
+			throws_ok { CGI::ACL->new(config_file => $path) } qr/secret\.yml/, 'named in the error';
+		});
+	}
+};
+
+# -----------------------------------------------------------------------------
+# Very large payloads.  No size limit is documented, so the requirement is a
+# correct answer in reasonable time and bounded messages
+# -----------------------------------------------------------------------------
+subtest 'very large input' => sub {
+	plan skip_all => 'set EXTENDED_TESTING=1' unless($ENV{EXTENDED_TESTING});
+
+	my $big = '1' x $hostile{big};
+	my $acl = CGI::ACL->new()->allow_ip($hostile{public_ip});
+	is(denied_at($acl, $big), 1, 'huge REMOTE_ADDR is denied');
+
+	my (undef, $warnings) = quietly(sub { $acl->allow_ip($big) });
+	cmp_ok(length($warnings->[0]), '<', 512, 'the message is truncated');
+
+	$acl->deny_country(country => [ ('cn') x $hostile{many} ]);
+	is_deeply([ keys %{ $acl->{deny_countries} } ], [ 'cn' ], 'a million entries, one country');
+
+	my $deep = 'cn';
+	$deep = [ $deep ] for(1 .. $hostile{depth});
+	my $nested = CGI::ACL->new();
+	quietly(sub { $nested->deny_country(country => $deep) });
+	ok(!exists($nested->{deny_countries}), 'a deeply nested list is refused');
 };
 
 done_testing();

@@ -906,7 +906,8 @@ subtest '_rdns_forward() - IPv6: getaddrinfo error returns empty list' => sub {
 	};
 
 	my $family = Socket::AF_INET6;
-	my @ips = CGI::ACL::_rdns_forward('nosuchhost.invalid', $family);
+	# Undotted, so that getaddrinfo() is used rather than Net::DNS
+	my @ips = CGI::ACL::_rdns_forward('nosuchhost', $family);
 	is(scalar @ips, 0, 'getaddrinfo error returns empty list');
 };
 

@@ -72,6 +72,8 @@ Readonly my %config => (
 
 	timeout      => 1,	# dns_timeout used against the broken servers
 	slack        => 2,	# seconds allowed beyond the timeout on a busy machine
+
+	strict_configure => 0.29,	# first Object::Configure to refuse a damaged file
 );
 
 Readonly my $OBJECT => { type => 'object', isa => 'CGI::ACL' };
@@ -417,7 +419,9 @@ subtest 'a damaged config file does not open the site' => sub {
 		my $acl = eval { CGI::ACL->new(config_file => $file) };
 
 		TODO: {
-			local $TODO = 'Object::Configure ignores a file which it cannot parse';
+			# Object::Configure before 0.29 ignored a file which it could not parse
+			local $TODO = (Object::Configure->VERSION() < $config{strict_configure}) ?
+				'needs a later Object::Configure' : undef;
 			ok(!$acl, "$label: refused");
 		}
 	}

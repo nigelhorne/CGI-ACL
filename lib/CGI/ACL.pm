@@ -431,6 +431,7 @@ sub new {
 		# Clear derived caches; they will be rebuilt fresh from the cloned state.
 		delete $copy{_cidrlist};
 		delete $copy{_cloud_cache};
+		delete $copy{_cloud_purge};
 
 		# Strip private/derived keys from caller-supplied params before merging.
 		# Accepting _cloud_cache would let a caller pre-seed the DNS result cache
@@ -463,7 +464,8 @@ sub new {
 #
 # Entry:      $self - a newly blessed object.
 #
-# Exit:       Returns $self.  Croaks if a value is some other kind of thing.
+# Exit:       Returns $self.  Hashes are copied.  Croaks if a value is some
+#             other kind of thing.
 #
 # Side effects: Carps, through allow_ip(), about invalid addresses.
 sub _normalise {
@@ -471,7 +473,13 @@ sub _normalise {
 
 	for my $key (qw(allowed_ips deny_countries allow_countries)) {
 		my $value = $self->{$key};
-		next if(!defined($value) || (ref($value) eq 'HASH'));
+		next if(!defined($value));
+
+		if(ref($value) eq 'HASH') {
+			# A copy, so that adding a rule doesn't write to the caller's hash
+			$self->{$key} = { %{$value} };
+			next;
+		}
 
 		Carp::croak(__PACKAGE__, ": $key must be a string, an array or a hash reference")
 			if(ref($value) && (ref($value) ne 'ARRAY'));
@@ -1239,9 +1247,19 @@ sub all_denied {
 
 			# Only cache definitive answers; errors are retried on the next request.
 			unless($dns_error) {
-				$self->{_cloud_cache}{$addr} = {
+				my $now = time();
+				my $cache = $self->{_cloud_cache} //= {};
+
+				# So that a long-lived object doesn't keep every address it
+				# has seen.  Once in each lifetime is enough, and saves
+				# reading the whole cache on every lookup
+				if($now >= ($self->{_cloud_purge} // 0)) {
+					delete @{$cache}{ grep { $cache->{$_}{expires} <= $now } keys %{$cache} };
+					$self->{_cloud_purge} = $now + $CLOUD_CACHE_TTL;
+				}
+				$cache->{$addr} = {
 					result  => $is_cloud,
-					expires => time() + $CLOUD_CACHE_TTL,
+					expires => $now + $CLOUD_CACHE_TTL,
 				};
 			}
 		}
@@ -1621,6 +1639,8 @@ sub _rdns_forward {
 	if(($hostname =~ /\./) && ($hostname !~ /\A(?:$RE{net}{IPv4})\z/)) {
 		my $type = ($family == AF_INET) ? 'A' : 'AAAA';
 		# Spelt the same way as the address they are compared with
+		# TODO: Data Flow Anomaly - ~U: a record with no data has no address,
+		# which makes Net::DNS warn and gives 0.0.0.0 or ::
 		return map { Socket::inet_ntop($family, Socket::inet_pton($family, $_->address())) }
 			_query($hostname, $type, $timeout || $DNS_TIMEOUT);
 	}

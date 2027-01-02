@@ -26,6 +26,10 @@ Revision history for CGI-ACL
 	  file or new()
 	- deny_country('CN,RU') and allow_country('GB US') stored the string as one
 	  code, so it matched nobody; it is now split, as new() does
+	- A hash given to new() was shared, so allow_ip(), deny_country() and
+	  allow_country() wrote into the caller's data
+	- The DNS cache of deny_cloud() grew without limit, as expired entries
+	  were never removed
 	- A reference in a list of countries was stored as rubbish, so the country
 	  was silently not denied; it is now reported
 	- all_denied() allowed a client for whom country() returned a reference

@@ -1189,7 +1189,12 @@ subtest 'dns_timeout: extreme values neither warn nor cancel the caller alarm' =
 		my $label = ref($timeout) || "'$timeout'";
 		is($result, 1, "$label: the lookup still happens");
 		is_deeply($warnings, [], "$label: no warnings");
-		cmp_ok($left, '>', 0, "$label: alarm still pending");
+		# On Windows alarm() never reports the time left, and the module
+		# doesn't use it there
+		SKIP: {
+			skip('alarm() reports no time left on Windows', 1) if($^O eq 'MSWin32');
+			cmp_ok($left, '>', 0, "$label: alarm still pending");
+		}
 	}
 };
 

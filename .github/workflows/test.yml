@@ -36,6 +36,12 @@ jobs:
           cpanm -iqn --skip-satisfied File::Spec ExtUtils::MakeMaker
           cpanm -iqn --skip-satisfied Test::Pod::Spelling::CommonMistakes Test::Portability::Files Test::Pod::Coverage DBD::SQLite Locale::Object::Country
           cpanm -iqn --skip-satisfied --installdeps --notest .
+      # cpanm only says which file to read, and the runner is then thrown away
+      - name: Show why a Windows install failed
+        if: failure() && runner.os == 'Windows'
+        run: |
+          Get-ChildItem "$env:USERPROFILE\.cpanm\work\*\build.log" |
+            Select-String -Pattern 'Configuring (DateTime-Locale|DBD-SQLite)' -Context 0,40
       - name: Run Tests
         env:
           AUTHOR_TESTING: 1

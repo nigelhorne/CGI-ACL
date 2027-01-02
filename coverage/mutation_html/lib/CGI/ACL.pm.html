@@ -1195,7 +1195,7 @@ Approximate LCSAJ segments: 131<br>
 </span><span class="">  854: 	# get_params() croaks on an empty arrayref, so take a lone one as it is
 </span><span class=""><span class="lcsaj-tip"><span class="lcsaj-dot">●</span><span class="lcsaj-tip-text">855 → 857 → 864</span></span>  855: 	my $c = ($ref eq &#39;ARRAY&#39; &amp;&amp; @_ == 1) ? $_[0]
 </span><span class="">  856: 		: @_ ? Params::Get::get_params(&#39;country&#39;, @_)-&gt;{&#39;country&#39;} : undef;
-</span><span class="survived-2 tooltip" data-tooltip="Boolean logic mutation survived. Add tests covering both true and false paths. Return value mutation survived. Add tests asserting exact return values.">  857: 	unless(defined $c) {
+</span><span class="survived-2 tooltip" data-tooltip="Return value mutation survived. Add tests asserting exact return values. Boolean logic mutation survived. Add tests covering both true and false paths.">  857: 	unless(defined $c) {
 </span>
 					<details class="mutant-details">
 					<summary>Mutants (Total: 2, Killed: 0, Survived: 2)</summary>
@@ -1581,7 +1581,7 @@ is( func(INPUT), EXPECTED, &#39;Verify correct return value&#39; );
 </span><span class=""><span class="lcsaj-tip"><span class="lcsaj-dot">●</span><span class="lcsaj-tip-text">1219 → 1233 → 1281</span></span> 1219: 	my $raw = $ENV{REMOTE_ADDR} // $DEFAULT_ADDR;
 </span><span class=""> 1220: 
 </span><span class=""> 1221: 	# Reject addresses that are not syntactically valid IPv4 or IPv6.
-</span><span class="survived-2 tooltip" data-tooltip="Return value mutation survived. Add tests asserting exact return values. Boolean logic mutation survived. Add tests covering both true and false paths."> 1222: 	# Use \A and \z (not ^ and $): \z is the absolute end-of-string anchor
+</span><span class="survived-2 tooltip" data-tooltip="Boolean logic mutation survived. Add tests covering both true and false paths. Return value mutation survived. Add tests asserting exact return values."> 1222: 	# Use \A and \z (not ^ and $): \z is the absolute end-of-string anchor
 </span>
 					<details class="mutant-details">
 					<summary>Mutants (Total: 2, Killed: 0, Survived: 2)</summary>
@@ -2050,7 +2050,7 @@ is( func(VALUE_AT_BOUNDARY), EXPECTED, &#39;Test boundary behaviour&#39; );
 </span><span class=""> 1638: 	# limited.  Other names, and addresses, are left to the system
 </span><span class="killed tooltip" data-tooltip="Mutations here were killed. Tests are effectively covering this logic."> 1639: 	if(($hostname =~ /\./) &amp;&amp; ($hostname !~ /\A(?:$RE{net}{IPv4})\z/)) {
 </span><p> <b> Mutants (Total: 2, Killed: 2, Survived: 0)</b><p><span class=""> 1640: 		my $type = ($family == AF_INET) ? &#39;A&#39; : &#39;AAAA&#39;;
-</span><span class="survived-2 tooltip" data-tooltip="Boolean logic mutation survived. Add tests covering both true and false paths. Return value mutation survived. Add tests asserting exact return values."> 1641: 		# Spelt the same way as the address they are compared with
+</span><span class="survived-2 tooltip" data-tooltip="Return value mutation survived. Add tests asserting exact return values. Boolean logic mutation survived. Add tests covering both true and false paths."> 1641: 		# Spelt the same way as the address they are compared with
 </span>
 					<details class="mutant-details">
 					<summary>Mutants (Total: 2, Killed: 0, Survived: 2)</summary>

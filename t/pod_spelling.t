@@ -20,6 +20,8 @@ if($ENV{AUTHOR_TESTING}) {
 __END__
 AnnoCPAN
 CIDR
+loopback
+mistyped
 CPAN
 MetaCPAN
 CPANTS

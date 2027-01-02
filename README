@@ -1,4 +1,4 @@
-CGI-ACL Version 0.10
+CGI-ACL Version 0.11
 
 INSTALLATION
 
@@ -18,11 +18,11 @@ perldoc command.
 
 You can also look for information at:
 
-    RT, CPAN's request tracker
-        http://rt.cpan.org/NoAuth/Bugs.html?Dist=CGI-ACL
+    Bug reports and feature requests
+        https://github.com/nigelhorne/CGI-ACL/issues
 
-    Search CPAN
-        http://search.cpan.org/dist/CGI-ACL/
+    MetaCPAN
+        https://metacpan.org/release/CGI-ACL
 
 LICENSE AND COPYRIGHT
 

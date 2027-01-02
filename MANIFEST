@@ -10,7 +10,6 @@ README
 README.md
 t/00-load.t
 t/30-basics.t
-t/all-fuzz.t
 t/boiler.t
 t/cgi_security.t
 t/changes.t
@@ -38,8 +37,11 @@ t/logic_reducer.t
 t/manifest.t
 t/metrics.t
 t/mutant_killers.t
+t/namespace.t
 t/no404s.t
 t/no_lookup.t
+t/hardening.t
+t/runtime_deps.t
 t/noop.t
 t/noopentickets.t
 t/noplan.t

@@ -71,6 +71,8 @@ CGI-.*
 typescript
 mutation.json
 ^xt/mutant_\d
+# Needs tools which users don't have; for development only
+^t/all-fuzz\.t$
 CLAUDE.md
 \.claude
 \.circleci

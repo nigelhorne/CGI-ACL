@@ -1,9 +1,9 @@
 # Generated from Makefile.PL using makefilepl2cpanfile
 
-requires 'perl', '5.014';
+requires 'perl', '5.016';
 
 requires 'Carp';
-requires 'Net::CIDR';
+requires 'Net::CIDR', '0.27';   # older versions cannot mix IPv4 and IPv6 blocks
 requires 'Net::DNS';
 requires 'Object::Configure';
 requires 'Params::Get';
@@ -14,10 +14,23 @@ requires 'Socket', '2.000';
 requires 'Sub::Protected';
 requires 'namespace::clean';
 
+on 'configure' => sub {
+	requires 'ExtUtils::MakeMaker', '6.64';
+};
+
 on 'test' => sub {
 	requires 'CGI::Lingua', '0.15' if $] >= 5.026;   # needs Perl 5.26; the tests which use it skip without it
+	requires 'Config';
 	requires 'English';
+	requires 'Errno';
+	requires 'File::Find';
+	requires 'File::Path';
+	requires 'File::Spec';
+	requires 'File::Temp';
+	requires 'FindBin';
+	requires 'IO::Socket::INET';
 	requires 'IPC::System::Simple';
+	requires 'POSIX';
 	requires 'Readonly';
 	requires 'Test::Carp';
 	requires 'Test::CleanNamespaces';
@@ -32,7 +45,7 @@ on 'test' => sub {
 	requires 'Test::Returns', '0.03';
 	requires 'Test::Warn';
 	requires 'Test::Without::Module';
-	requires 'WWW::RT::CPAN';
+	requires 'Time::HiRes';
 };
 
 on 'develop' => sub {

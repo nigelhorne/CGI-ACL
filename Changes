@@ -1,11 +1,27 @@
 Revision history for CGI-ACL
 
 0.11
+	[ Security ]
+	- deny_cloud() now checks an IPv4-mapped IPv6 client as the IPv4 address
+	  which it holds, so that cloud hosts arriving in that form are detected
+	- Country codes given to new() in a hash are converted to lower case;
+	  an upper-case code used to match nobody
+	[ Incompatible changes ]
+	- Perl 5.16 or later is now required, as Object::Configure needs it
+	- new() warns about arguments which it does not understand
+	- new() checks the addresses of an allowed_ips hash, and drops bad ones
+	- The DigitalOcean and Hetzner cloud patterns now match only those
+	  companies' domains, not any host name containing their names
+	- Only the methods of CGI::ACL can be called on it; imported functions
+	  such as carp() no longer can
 	[ Enhancements ]
 	- Add the dns_timeout argument to new(), default 2 seconds
 	- The cloud check now looks up public addresses with Net::DNS, which is a
 	  new prerequisite; the hosts file is no longer read for them
-	- Change from Test::Object to Test::Mockingbird
+	- autodie is no longer used
+	- Net::CIDR 0.27 or later is required, which can mix IPv4 and IPv6 blocks
+	- Bugs are now tracked at https://github.com/nigelhorne/CGI-ACL/issues
+	- The tests use Test::Mockingbird in place of Test::MockObject
 	[ Bug fixes ]
 	- The DNS timeout did not work: alarm() cannot interrupt gethostbyaddr(),
 	  so a name server which never answered held each request for as long as

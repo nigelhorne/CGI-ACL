@@ -5,17 +5,12 @@ package CGI::ACL;
 #
 # Usage is subject to licence terms.
 
-use 5.014;    # Socket::getaddrinfo/getnameinfo require Socket 2.000 (Perl 5.14)
+use 5.016;    # Object::Configure requires Perl 5.16
 use strict;
 use warnings;
-use autodie qw(:all);
-
-# namespace::clean removes imported helper names from the public method list
-use namespace::clean;
-
-use Carp;
+use Carp ();
 use Net::CIDR;
-use Net::DNS;
+use Net::DNS ();
 use Object::Configure;
 use Params::Get;
 use Readonly;
@@ -23,6 +18,10 @@ use Regexp::Common qw(net);
 use Scalar::Util qw(blessed);
 use overload ();
 use Socket qw(AF_INET SOCK_STREAM inet_aton inet_ntoa);
+
+# After the imports, so that none of them can be called as a method of this class
+use namespace::clean;
+
 use Sub::Protected;
 
 # ── Compile-time constants ─────────────────────────────────────────────────────
@@ -43,20 +42,28 @@ Readonly my $WILDCARD     => q{*};
 # Fallback client address when REMOTE_ADDR is absent (e.g. CLI or unit tests).
 Readonly my $DEFAULT_ADDR => '127.0.0.1';
 
+# The arguments new() understands: its own, and those of Object::Configure.
+# Anything else is probably a mistyped restriction.
+Readonly my %KNOWN_ARGUMENTS => map { $_ => 1 } qw(
+	allowed_ips deny_countries allow_countries deny_cloud dns_timeout
+	cache carp_on_warn config_dirs config_file config_path croak_on_error
+	env_prefix level logger syslog
+);
+
 # Compiled regex for IP ranges that can never belong to a cloud provider:
 # IPv4 loopback, RFC 1918 private blocks, link-local, and their IPv6 equivalents.
 # Used by _is_cloud_host() to skip DNS entirely for these addresses.
 Readonly my $PRIVATE_IP_RE => qr{
-    ^(?:
-        127\.                               | # IPv4 loopback (127.0.0.0/8)
-        10\.                                | # RFC 1918 class A (10.0.0.0/8)
-        192\.168\.                          | # RFC 1918 class C (192.168.0.0/16)
-        172\.(?:1[6-9]|2[0-9]|3[01])\.     | # RFC 1918 class B (172.16.0.0/12)
-        169\.254\.                            # IPv4 link-local (169.254.0.0/16)
-    )
-  | ^::1$                                     # IPv6 loopback
-  | ^f[cd][0-9a-f]{2}:                        # IPv6 unique local (fc00::/7)
-  | ^fe[89ab][0-9a-f]:                        # IPv6 link-local (fe80::/10)
+	^(?:
+		127\.                               | # IPv4 loopback (127.0.0.0/8)
+		10\.                                | # RFC 1918 class A (10.0.0.0/8)
+		192\.168\.                          | # RFC 1918 class C (192.168.0.0/16)
+		172\.(?:1[6-9]|2[0-9]|3[01])\.     | # RFC 1918 class B (172.16.0.0/12)
+		169\.254\.                            # IPv4 link-local (169.254.0.0/16)
+	)
+	| ^::1$                                     # IPv6 loopback
+	| ^f[cd][0-9a-f]{2}:                        # IPv6 unique local (fc00::/7)
+	| ^fe[89ab][0-9a-f]:                        # IPv6 link-local (fe80::/10)
 }xi;
 
 # Compiled regexes that identify cloud-provider reverse-DNS hostnames.
@@ -66,15 +73,18 @@ Readonly my @CLOUD_PATTERNS => (
 	qr/\.bc\.googleusercontent\.com$/i,          # Google Cloud Compute
 	qr/\.cloudapp\.net$/i,                       # Microsoft Azure
 	qr/\.azure\.com$/i,                          # Microsoft Azure (general)
-	qr/digitalocean/i,                           # DigitalOcean
+	qr/(?:\A|\.)digitalocean(?:spaces)?\.com$/i,   # DigitalOcean
 	qr/\.members\.linode\.com$/i,               # Linode / Akamai
-	qr/hetzner/i,                               # Hetzner Cloud
-	qr/your-server\.de$/i,                      # Hetzner (legacy dedicated)
+	qr/(?:\A|\.)hetzner\.(?:cloud|com|de)$/i,   # Hetzner Cloud
+	qr/(?:\A|\.)your-server\.de$/i,            # Hetzner (legacy dedicated)
 	qr/\.ovh\.net$/i,                           # OVH Cloud
 	qr/^ip-\d{1,3}-\d{1,3}-\d{1,3}-\d{1,3}\.eu$/i,   # OVH European IP range
 );
 
 =encoding utf-8
+
+=for stopwords ACL allowlist DigitalOcean FastCGI GeoIP Hetzner lingua memoised
+misattributed OVH PSEUDOCODE rDNS uncached VPN VPS ip
 
 =head1 NAME
 
@@ -82,11 +92,11 @@ CGI::ACL - Decide whether to allow a client to run a CGI script
 
 =head1 VERSION
 
-Version 0.10
+Version 0.11
 
 =cut
 
-our $VERSION = '0.10';
+our $VERSION = '0.11';
 
 =head1 SYNOPSIS
 
@@ -331,7 +341,12 @@ reference.
 
 Each of the three lists may also be an array reference, or a string with the
 values separated by commas or spaces, which is the only form an environment
-variable can take.  Addresses are checked as by C<allow_ip()>.
+variable can take.  Addresses are checked as by C<allow_ip()>, whichever form
+they are given in, and country codes are converted to lower case.
+
+Any other argument is ignored with a warning, since it is probably a mistyped
+restriction.  The settings of L<Object::Configure>, such as C<config_file> and
+C<logger>, are accepted.
 
 =head3 RETURNS
 
@@ -363,7 +378,7 @@ May read configuration files and C<CGI__ACL__*> environment variables
         deny_countries  => { type => [ 'hashref', 'arrayref', 'string' ], optional => 1 },
         allow_countries => { type => [ 'hashref', 'arrayref', 'string' ], optional => 1 },
         deny_cloud      => { type => 'boolean',  optional => 1 },
-        dns_timeout     => { type => 'integer',  optional => 1, min => 1 },
+        dns_timeout     => { type => 'integer',  optional => 1, min => 1, max => 3600 },
     }
 
 =head4 Output
@@ -397,6 +412,27 @@ B<Cause:> C<allowed_ips>, C<deny_countries> or C<allow_countries> was given
 some other kind of value, such as a code reference.
 B<Action:> Give a list, as described in ARGUMENTS.
 
+=item C<< CGI::ACL: unknown argument(s): <names> >>
+
+B<Severity:> carp (warning).
+B<Cause:> C<new()> was given an argument which it does not understand, for
+example C<deny_clouds>.
+B<Action:> Correct the name.
+
+=item C<< allow_ip: 'X' is not a valid IP address or CIDR block >>
+
+B<Severity:> carp (warning).
+B<Cause:> C<allowed_ips> holds something which is not an address.  It is not
+stored.
+B<Action:> See L</allow_ip>.
+
+=item C<Usage: deny_country($country)> or C<Usage: allow_country($country)>
+
+B<Severity:> carp (warning).
+B<Cause:> A list of countries holds something which is not a country code, such
+as a reference.
+B<Action:> Give country codes.
+
 =item C<Usage: ...>
 
 B<Severity:> croak (fatal), from L<Params::Get>.
@@ -419,6 +455,12 @@ sub new {
 
 	# Parse arguments uniformly (hashref, named pairs, or no args)
 	my $params = Params::Get::get_params(undef, \@_);
+
+	# Checked here, before Object::Configure adds keys of its own.  Private
+	# keys are left out, as they are silently removed below
+	my @unknown = sort grep { !/\A_/xms && !$KNOWN_ARGUMENTS{$_} } keys %{$params // {}};
+	Carp::carp(__PACKAGE__, ': unknown argument(s): ', join(', ', @unknown))
+		if(@unknown);
 
 	if(blessed($class)) {
 		# Called on an existing object: return a clone with deep-copied sub-hashes
@@ -464,8 +506,9 @@ sub new {
 #
 # Entry:      $self - a newly blessed object.
 #
-# Exit:       Returns $self.  Hashes are copied.  Croaks if a value is some
-#             other kind of thing.
+# Exit:       Returns $self.  Hashes are copied, with addresses checked and
+#             country codes in lower case.  Croaks if a value is some other
+#             kind of thing.
 #
 # Side effects: Carps, through allow_ip(), about invalid addresses.
 sub _normalise {
@@ -475,23 +518,28 @@ sub _normalise {
 		my $value = $self->{$key};
 		next if(!defined($value));
 
-		if(ref($value) eq 'HASH') {
-			# A copy, so that adding a rule doesn't write to the caller's hash
-			$self->{$key} = { %{$value} };
-			next;
-		}
-
 		Carp::croak(__PACKAGE__, ": $key must be a string, an array or a hash reference")
-			if(ref($value) && (ref($value) ne 'ARRAY'));
+			if(ref($value) && (ref($value) ne 'ARRAY') && (ref($value) ne 'HASH'));
 
-		# A string may list several values, separated by commas or spaces
-		my @values = ref($value) ? @{$value} : grep { length } split(/[\s,]+/, $value);
+		# A string may list several values, separated by commas or spaces.
+		# A new hash is always built, so that adding a rule doesn't write to
+		# the caller's data
+		my @values = (ref($value) eq 'HASH') ? sort(keys %{$value})
+			: ref($value) ? @{$value}
+			: grep { length } split(/[\s,]+/, $value);
 		delete $self->{$key};
 
 		if($key eq 'allowed_ips') {
 			# An address list was asked for, so even an empty one denies
 			$self->{$key} = {};
 			$self->allow_ip($_) for @values;
+		} elsif(ref($value) eq 'HASH') {
+			# A false value in the caller's hash stays false
+			my %codes;
+			for my $name (@values) {
+				$codes{lc $_} ||= $value->{$name} for _country_codes('deny_country', $name);
+			}
+			$self->{$key} = \%codes;
 		} else {
 			my $setter = ($key eq 'deny_countries') ? 'deny_country' : 'allow_country';
 			my @codes = _country_codes($setter, @values);
@@ -536,6 +584,10 @@ A string containing an IPv4 address, an IPv6 address, or a CIDR block
 syntactically invalid values are rejected with a carp warning and the
 object is returned unchanged.  A prefix length must be a number from 0 to 32
 for IPv4, or 0 to 128 for IPv6.
+
+An IPv4 entry also admits the same client when it is reported in the
+IPv4-mapped IPv6 form, so C<192.0.2.1> admits C<::ffff:192.0.2.1>.  The mapped
+form is itself accepted as an address.
 
 =back
 
@@ -702,7 +754,7 @@ not restrict access.
     # Compatible with Params::Validate::Strict:
     {
         country => {
-            type     => 'string' | 'arrayref',
+            type     => [ 'string', 'arrayref' ],
             required => 1,
         },
     }
@@ -812,7 +864,7 @@ consulted.
     # Compatible with Params::Validate::Strict:
     {
         country => {
-            type     => 'string' | 'arrayref',
+            type     => [ 'string', 'arrayref' ],
             required => 1,
         },
     }
@@ -910,7 +962,10 @@ Sets C<< $self->{deny_cloud} >> to C<1>.
 
 =head3 NOTES
 
-IPv4 and IPv6 clients are both subject to the cloud check.  A client with
+IPv4 and IPv6 clients are both subject to the cloud check.  An IPv4-mapped
+IPv6 address, such as C<::ffff:192.0.2.1>, is checked as the IPv4 address which
+it holds.  Private, loopback and link-local addresses cannot belong to a cloud
+provider, so they are not looked up.  A client with
 no reverse DNS record, or whose forward confirmation fails, is treated as
 a non-cloud host and allowed through the cloud check (though it may still
 be denied by other rules).
@@ -1107,6 +1162,12 @@ a reference, dies or does not exist.
 
 =head3 SIDE EFFECTS
 
+When the cloud check looks a client up, other than on Windows, C<SIGALRM> and
+C<alarm()> are used to limit the wait.  The caller's handler and pending alarm
+are restored afterwards, without deducting the time which the lookup took.
+
+C<$@> may be cleared.
+
 May populate or update C<< $self->{_cidrlist} >> (the memoised CIDR lookup
 structure) and C<< $self->{_cloud_cache} >> (the per-object DNS result
 cache, keyed by IP address string) as performance optimisations.
@@ -1123,7 +1184,7 @@ cache, keyed by IP address string) as performance optimisations.
 =head4 Output
 
     # Compatible with Return::Set:
-    { type => 'string', regex => qr/^[01]$/ }
+    { type => 'integer', min => 0, max => 1 }
 
 =head3 MESSAGES
 
@@ -1166,7 +1227,7 @@ B<Action:> Pass a C<CGI::Lingua> object.
         END IF
         IF is_cloud THEN RETURN 1 (deny -- cloud host)
         IF no meaningful further restrictions THEN RETURN 0 (allow)
-        -- "meaningful" = allowed_ips ≠ ∅ OR deny_countries ≠ ∅
+        -- "meaningful" means that allowed_ips or deny_countries is set
         -- allow_countries alone is not meaningful (never changes the decision)
     END IF
 
@@ -1351,19 +1412,6 @@ sub all_denied {
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
 
-# _set_countries
-#
-# Purpose:    Shared logic for deny_country() and allow_country().  Inserts one
-#             or more lowercased country codes into the supplied hashref.
-#
-# Entry:      $hashref  - the target hash (already initialised by caller)
-#             $value    - a scalar country code OR an arrayref of codes
-#
-# Exit:       Returns nothing (modifies $hashref in place).
-#
-# Side effects: Modifies the caller-supplied hashref.
-#
-# Notes:      Keys are forced to lower case for case-insensitive comparison.
 # _is_code / _country_codes / _is_ip
 #
 # _is_code:       true for a plain string, or an object which stringifies.
@@ -1404,6 +1452,19 @@ sub _is_ip {
 		defined(Socket::inet_pton(Socket::AF_INET6, $address));
 }
 
+# _set_countries
+#
+# Purpose:    Shared logic for deny_country() and allow_country().  Inserts one
+#             or more lowercased country codes into the supplied hashref.
+#
+# Entry:      $hashref  - the target hash (already initialised by caller)
+#             $value    - a scalar country code OR an arrayref of codes
+#
+# Exit:       Returns nothing (modifies $hashref in place).
+#
+# Side effects: Modifies the caller-supplied hashref.
+#
+# Notes:      Keys are forced to lower case for case-insensitive comparison.
 sub _set_countries :Protected {
 	my ($hashref, $value) = @_;
 
@@ -1423,11 +1484,12 @@ sub _set_countries :Protected {
 #             provider by performing a verified reverse-DNS lookup and then
 #             matching the confirmed hostname against @CLOUD_PATTERNS.
 #
-# Entry:      $ip - a validated IPv4 or IPv6 address string.
+# Entry:      $ip      - a validated IPv4 or IPv6 address string.
+#             $timeout - the number of seconds to wait, or undef.
 #
 # Exit:       Returns 1 (cloud host) or 0 (not a cloud host / no PTR record).
 #
-# Side effects: Performs DNS lookups; may block for up to $DNS_TIMEOUT seconds
+# Side effects: Performs DNS lookups; may block for up to $timeout seconds
 #               on non-Windows platforms.
 #
 # Notes:      An IP with no PTR record, or whose forward confirmation fails,
@@ -1435,6 +1497,14 @@ sub _set_countries :Protected {
 #             legitimate cloud providers consistently set rDNS records.
 sub _is_cloud_host :Protected {
 	my ($ip, $timeout) = @_;
+
+	# An IPv4-mapped address has no reverse record of its own under ip6.arpa,
+	# so look up the IPv4 address which it holds
+	if($ip =~ /:/) {
+		my $packed = Socket::inet_pton(Socket::AF_INET6, $ip);
+		$ip = inet_ntoa(substr($packed, 12))
+			if(defined($packed) && (substr($packed, 0, 12) eq ("\0" x 10) . "\xff\xff"));
+	}
 
 	# Private, loopback, and link-local addresses are never cloud provider IPs.
 	# Skipping DNS for these eliminates the most common source of timeouts in
@@ -1474,7 +1544,7 @@ sub _is_cloud_host :Protected {
 # Side effects: Performs two DNS round-trips; installs and restores a temporary
 #               SIGALRM handler on non-Windows platforms.
 #
-# Notes:      On non-Windows platforms a $DNS_TIMEOUT-second alarm is set to
+# Notes:      On non-Windows platforms a $timeout-second alarm is set to
 #             prevent CGI workers from blocking indefinitely on slow resolvers.
 #             alarm(0) is called inside the eval to close the race window
 #             between eval exit and the outer alarm(0) call.
@@ -1630,7 +1700,7 @@ sub _reverse_lookup {
 #
 # Notes:      For IPv4 uses the classic inet_aton/inet_ntoa chain.
 #             For IPv6 uses Socket::getaddrinfo and Socket::getnameinfo
-#             (available since Perl 5.14 / Socket 1.99).
+#             (which need Socket 2.000, first shipped with Perl 5.14).
 sub _rdns_forward {
 	my ($hostname, $family, $timeout) = @_;
 
@@ -1685,9 +1755,8 @@ Nigel Horne, C<< <njh at nigelhorne.com> >>
 
 =head1 BUGS
 
-Please report any bugs or feature requests to
-C<bug-cgi-acl at rt.cpan.org>, or through the web interface at
-L<http://rt.cpan.org/NoAuth/ReportBug.html?Queue=CGI-ACL>.
+Please report any bugs or feature requests at
+L<https://github.com/nigelhorne/CGI-ACL/issues>.
 
 A VPN or proxy will most likely bypass IP-based access control.
 
@@ -1713,7 +1782,7 @@ A VPN or proxy will most likely bypass IP-based access control.
 
 =item * MetaCPAN: L<https://metacpan.org/release/CGI-ACL>
 
-=item * RT: L<https://rt.cpan.org/NoAuth/Bugs.html?Dist=CGI-ACL>
+=item * Issues: L<https://github.com/nigelhorne/CGI-ACL/issues>
 
 =item * CPANTS: L<http://cpants.cpanauthors.org/dist/CGI-ACL>
 

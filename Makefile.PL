@@ -22,10 +22,13 @@ WriteMakefile(
 	  ? ('LICENSE'=> 'gpl_2')
 	  : ()),
 	PL_FILES	=> {},
+	CONFIGURE_REQUIRES => {
+		'ExtUtils::MakeMaker' => '6.64',
+	},
 	PREREQ_PM => {
 		'Carp' => 0,
 		'namespace::clean' => 0,
-		'Net::CIDR' => 0,
+		'Net::CIDR' => '0.27',	# older versions cannot mix IPv4 and IPv6 blocks
 		'Net::DNS' => 0,
 		'Object::Configure' => 0,
 		'Params::Get' => 0,
@@ -36,8 +39,17 @@ WriteMakefile(
 		'Sub::Protected' => 0,
 	}, TEST_REQUIRES => {
 		($] >= 5.026 ? ('CGI::Lingua' => '0.15') : ()),	# needs Perl 5.26; the tests which use it skip without it
+		'Config' => 0,
 		'English' => 0,
+		'Errno' => 0,
+		'File::Find' => 0,
+		'File::Path' => 0,
+		'File::Spec' => 0,
+		'File::Temp' => 0,
+		'FindBin' => 0,
+		'IO::Socket::INET' => 0,
 		'IPC::System::Simple' => 0,
+		'POSIX' => 0,
 		'Readonly' => 0,
 		'Test::Carp' => 0,
 		'Test::CleanNamespaces' => 0,
@@ -52,7 +64,7 @@ WriteMakefile(
 		'Test::Returns' => 0.03,
 		'Test::Warn' => 0,
 		'Test::Without::Module' => 0,
-		'WWW::RT::CPAN' => 0,
+		'Time::HiRes' => 0,
 	}, dist => $dist,
 	clean		=> { FILES => 'CGI-ACL-*' },
 	META_MERGE		=> {
@@ -60,16 +72,14 @@ WriteMakefile(
 		resources => {
 			repository => {
 				type => 'git',
-				url => 'git://github.com/nigelhorne/CGI-ACL.git',
+				url => 'https://github.com/nigelhorne/CGI-ACL.git',
 				web => 'https://github.com/nigelhorne/CGI-ACL',
 				repository => 'https://github.com/nigelhorne/CGI-ACL',
 			}, bugtracker => {
-				# web => 'https://rt.cpan.org/Public/Dist/Display.html?Name=CGI-ACL',
 				web => 'https://github.com/nigelhorne/CGI-ACL/issues',
-				url => 'https://github.com/nigelhorne/CGI-ACL/issues',
-				mailto => 'bug-CGI-ACL@rt.cpan.org'
+				url => 'https://github.com/nigelhorne/CGI-ACL/issues'
 			}
 		},
 	},
-	MIN_PERL_VERSION	=> '5.014'	# Socket::getaddrinfo requires Socket 2.000 (first in Perl 5.14)
+	MIN_PERL_VERSION	=> '5.016'	# Object::Configure requires Perl 5.16
 );

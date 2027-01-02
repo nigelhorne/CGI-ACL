@@ -718,9 +718,11 @@ subtest 'allow_ip(): valid IP with impossible CIDR prefix is rejected' => sub {
 	is_deeply($acl->{allowed_ips}, {}, 'nothing is stored, but the list exists');
 	is(denied_at($acl, '192.0.2.1'), 1, 'fail-closed: base IP denied');
 
-	# new() does not validate a seeded list, so all_denied() must still cope
-	# with cidradd dying on such an entry
-	my $seeded = CGI::ACL->new(allowed_ips => { $INVALID_CIDR_PFX => 1 });
+	# A seeded list is checked too, so all_denied() must cope with the entry
+	# being dropped
+	my $seeded;
+	warning_like { $seeded = CGI::ACL->new(allowed_ips => { $INVALID_CIDR_PFX => 1 }) }
+		qr/is not a valid IP address or CIDR block/, 'new() checks a seeded list';
 	my $result = eval { denied_at($seeded, '192.0.2.1') };
 	ok(!$@, 'all_denied() does not throw on a seeded bad-prefix entry');
 	is($result, 1, 'fail-closed: base IP denied (CIDR range lookup failed)');
@@ -983,7 +985,9 @@ subtest 'new(): typeglob value in constructor parameter — no crash, object sti
 	# An unusual but syntactically valid caller might pass a typeglob value.
 	# Object::Configure will see it in the constructor hash; the module must not
 	# crash, and the resulting object must behave correctly for normal operations.
-	my $acl = eval { CGI::ACL->new(some_unknown_key => *STDOUT) };
+	my $acl;
+	warning_like { $acl = eval { CGI::ACL->new(some_unknown_key => *STDOUT) } }
+		qr/unknown argument\(s\): some_unknown_key/, 'the unknown argument is reported';
 	ok(!$@,     'constructor with typeglob value does not throw');
 	isa_ok($acl, 'CGI::ACL', 'typeglob-value constructor still returns a CGI::ACL object');
 

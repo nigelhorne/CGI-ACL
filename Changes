@@ -1,6 +1,6 @@
 Revision history for CGI-ACL
 
-0.11
+0.11	Sat Jan  2 09:10:04 AM EST 2027
 	[ Security ]
 	- deny_cloud() now checks an IPv4-mapped IPv6 client as the IPv4 address
 	  which it holds, so that cloud hosts arriving in that form are detected

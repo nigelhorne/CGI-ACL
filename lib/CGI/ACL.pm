@@ -81,8 +81,6 @@ Readonly my @CLOUD_PATTERNS => (
 	qr/^ip-\d{1,3}-\d{1,3}-\d{1,3}-\d{1,3}\.eu$/i,   # OVH European IP range
 );
 
-=encoding utf-8
-
 =for stopwords ACL allowlist DigitalOcean FastCGI GeoIP Hetzner lingua memoised
 misattributed OVH PSEUDOCODE rDNS uncached VPN VPS ip
 
@@ -1843,6 +1841,8 @@ been implemented.  It would require persistent shared state (e.g. Redis or an
 in-memory cache) beyond this module's current dependency set.
 
 =back
+
+=encoding utf-8
 
 =head1 FORMAL SPECIFICATION
 
